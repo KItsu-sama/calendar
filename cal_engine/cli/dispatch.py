@@ -67,7 +67,7 @@ def _execute_command(argv: list[str]) -> int:
         return 0
 
     if argv in (["gui"], ["--gui"]):
-        from ui.unified_gui import main as unified_main
+        from ..ui.unified_gui import main as unified_main
         unified_main()
         return 0
 

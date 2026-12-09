@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional
 from jsonschema.exceptions import ValidationError
 
 from .models import (
@@ -31,30 +32,48 @@ class StorageError(ValueError):
 class CalendarState:
     """In-memory calendar database with explicit JSON persistence."""
 
-    rules: List[ActivityRule] = field(default_factory=list)
-    exceptions: List[CalendarException] = field(default_factory=list)
+    rules: list[ActivityRule] = field(default_factory=list)
+    exceptions: list[CalendarException] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self._validate()
 
     def _validate(self) -> None:
-        identifiers = [rule.id for rule in self.rules]
-        if len(identifiers) != len(set(identifiers)):
-            raise StorageError("Activity rule IDs must be unique.")
+        """Validate calendar state integrity. O(R + E)."""
+
+        # Validate each rule against the JSON schema before inserting IDs.
         for rule in self.rules:
             try:
                 validate_activity_rule(rule)
             except ValidationError as error:
-                raise StorageError(f"Invalid activity rule '{rule.id}': {error.message}") from None
+                raise StorageError(
+                    f"Invalid activity rule '{rule.id}': {error.message}"
+                ) from None
+
+        # Check rule ID uniqueness using a set for O(1) lookups.
+        rule_ids: set[str] = {rule.id for rule in self.rules}
+        if len(rule_ids) != len(self.rules):
+            raise StorageError("Activity rule IDs must be unique.")
+
+        # Validate each exception against the JSON schema before inserting IDs,
+        # then check that its referenced rule exists (O(1) via rule_ids set).
+        exception_ids: set[str] = set()
         for exception in self.exceptions:
             try:
                 validate_calendar_exception(exception)
             except ValidationError as error:
-                raise StorageError(f"Invalid exception '{exception.id}': {error.message}") from None
-            if self.get_rule(exception.rule_id) is None:
+                raise StorageError(
+                    f"Invalid exception '{exception.id}': {error.message}"
+                ) from None
+            if exception.rule_id not in rule_ids:
                 raise StorageError(
                     f"Exception '{exception.id}' refers to unknown rule '{exception.rule_id}'."
                 )
+            exception_ids.add(exception.id)
+
+        # Check exception ID uniqueness using a set for O(1) lookups.
+        if len(exception_ids) != len(self.exceptions):
+            raise StorageError("Exception IDs must be unique.")
 
     def copy(self) -> "CalendarState":
         return CalendarState(
@@ -65,7 +84,7 @@ class CalendarState:
     def resolver(self) -> ScheduleResolver:
         return ScheduleResolver(rules=self.rules, exceptions=self.exceptions)
 
-    def get_rule(self, rule_id: str) -> Optional[ActivityRule]:
+    def get_rule(self, rule_id: str) -> ActivityRule | None:
         return next((rule for rule in self.rules if rule.id == rule_id), None)
 
     def require_rule(self, rule_id: str) -> ActivityRule:
@@ -75,29 +94,68 @@ class CalendarState:
         return rule
 
     def add_rule(self, rule: ActivityRule) -> None:
-        if self.get_rule(rule.id) is not None:
+        """Add a rule transactionally.
+
+        The operation is atomic: if validation fails, the state is unchanged.
+        Uses a copy-and-validate pattern to ensure atomicity.
+        """
+        state = self.copy()
+        if state.get_rule(rule.id) is not None:
             raise StorageError(f"Activity '{rule.id}' already exists.")
-        self.rules.append(copy.deepcopy(rule))
-        self._validate()
+        state.rules.append(copy.deepcopy(rule))
+        state._validate()
+        # Commit the validated copy.
+        self.rules = state.rules
+        self.exceptions = state.exceptions
 
     def replace_rule(self, rule: ActivityRule) -> None:
-        index = next((i for i, item in enumerate(self.rules) if item.id == rule.id), None)
+        """Replace a rule transactionally.
+
+        The operation is atomic: if validation fails, the state is unchanged.
+        Uses a copy-and-validate pattern to ensure atomicity.
+        """
+        state = self.copy()
+        index = next((i for i, item in enumerate(state.rules) if item.id == rule.id), None)
         if index is None:
             raise StorageError(f"Unknown activity '{rule.id}'.")
-        self.rules[index] = copy.deepcopy(rule)
-        self._validate()
+        state.rules[index] = copy.deepcopy(rule)
+        state._validate()
+        # Commit the validated copy.
+        self.rules = state.rules
+        self.exceptions = state.exceptions
 
     def remove_rule(self, rule_id: str) -> None:
-        self.require_rule(rule_id)
-        self.rules = [rule for rule in self.rules if rule.id != rule_id]
-        self.exceptions = [item for item in self.exceptions if item.rule_id != rule_id]
-        self._validate()
+        """Remove a rule transactionally.
+
+        The operation is atomic: if validation fails, the state is unchanged.
+        Also removes any exceptions referencing the removed rule.
+        Uses a copy-and-validate pattern to ensure atomicity.
+        """
+        state = self.copy()
+        state.require_rule(rule_id)
+        state.rules = [rule for rule in state.rules if rule.id != rule_id]
+        state.exceptions = [item for item in state.exceptions if item.rule_id != rule_id]
+        state._validate()
+        # Commit the validated copy.
+        self.rules = state.rules
+        self.exceptions = state.exceptions
 
     def add_exception(self, exception: CalendarException) -> None:
-        if any(item.id == exception.id for item in self.exceptions):
+        """Add an exception transactionally.
+
+        The operation is atomic: if validation fails, the state is unchanged.
+        Uses a copy-and-validate pattern to ensure atomicity.
+        """
+        state = self.copy()
+        # Check for duplicate exception ID (handled by _validate too, but early
+        # rejection keeps the error message consistent).
+        if any(item.id == exception.id for item in state.exceptions):
             raise StorageError(f"Exception '{exception.id}' already exists.")
-        self.exceptions.append(copy.deepcopy(exception))
-        self._validate()
+        state.exceptions.append(copy.deepcopy(exception))
+        state._validate()
+        # Commit the validated copy.
+        self.rules = state.rules
+        self.exceptions = state.exceptions
 
     def to_dict(self) -> dict:
         return {
@@ -129,11 +187,39 @@ class CalendarState:
         return cls.from_dict(data)
 
     def save(self, path: str | Path) -> None:
+        """Save calendar state to JSON atomically using a unique temporary file.
+
+        The save is atomic: the destination file is either fully updated or left
+        unchanged if an error occurs during the write.
+
+        Uses tempfile.mkstemp() with a unique prefix in the same directory
+        to avoid conflicts with concurrent saves or leftover .tmp files,
+        then os.replace() for atomic rename.
+        """
         destination = Path(path)
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
-            temporary = destination.with_suffix(destination.suffix + ".tmp")
-            temporary.write_text(json.dumps(self.to_dict(), indent=2) + "\n", encoding="utf-8")
-            temporary.replace(destination)
+            # Create a unique temporary file in the same directory to avoid
+            # conflicts with concurrent saves or leftover .tmp files.
+            fd, temporary_path = tempfile.mkstemp(
+                suffix=".tmp",
+                dir=str(destination.parent),
+                prefix="cal_state_",
+            )
+            os.close(fd)
+            try:
+                with open(temporary_path, "w", encoding="utf-8") as f:
+                    f.write(
+                        json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n"
+                    )
+                # Atomically replace the destination with the temporary file.
+                os.replace(temporary_path, str(destination))
+            except BaseException:
+                # Clean up the temporary file on any failure.
+                try:
+                    os.unlink(temporary_path)
+                except OSError:
+                    pass
+                raise
         except OSError as error:
             raise StorageError(f"Could not save calendar state '{path}': {error}") from None

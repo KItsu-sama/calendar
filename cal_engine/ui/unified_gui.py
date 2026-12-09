@@ -1,18 +1,13 @@
 # cal_engine/ui/unified_gui.py
-"""The calendar window: one place for events, timetables and groups.
+"""The calendar window: Google Calendar-inspired interface for events, timetables, and groups.
 
 Design notes
-- The grid is drawn like an exercise book page: pale ruled paper, a red margin
-  line at the hour gutter, and the same line marking "now".
-- Everything is edited in place. Drag on the grid to block out time, click a
-  block to edit it, click a timetable or a group on the left to change it.
-- This window replaces the separate group/timetable editor. Timetables, their
-  breaks, place tags and slots, and groups with their members, are all edited
-  here, against the same grid.
-- Every change is validated, then written to both files in one transaction
-  (calendar and group/timetable configuration), so they can never disagree.
-  Ctrl+Z undoes it, so nothing needs a confirmation dialog.
-- The grid is keyboard-operable: Tab into it, then use the arrow keys.
+- Clean Material/Google Calendar aesthetic: crisp white grid, subtle hairline rules,
+  Google Blue accents, solid event blocks, and a Material Dark theme (Ctrl+D).
+- Everything is edited in place: drag on the grid to block out time, click a block
+  to edit it, drag the corner fill handle on timetable slots to copy across days/periods.
+- Every change is validated and written to both files atomically via CoordinatedStore.
+  Ctrl+Z undoes any change without confirmation dialogs.
 """
 from __future__ import annotations
 
@@ -57,105 +52,78 @@ from ..scheduling.review import export_commands
 from .commands import HELP as COMMAND_HELP
 from .commands import run_command
 
-# ── Palette ────────────────────────────────────────────────────────────────
-# Text and control colours were measured against WCAG 2.1 AA: body and soft
-# text are at least 4.5:1 on every surface they sit on, control borders and
-# graphics at least 3:1.
-PAPER = "#FAFBFE"         # grid paper
-PANEL = "#EEF2F9"         # side panels and toolbar
-WHITE = "#FFFFFF"
-INK = "#1C2744"
-INK_SOFT = "#4B5776"      # secondary text (6.4:1 on panel)
-INK_FAINT = "#5B6786"     # tertiary text (5.0:1 on panel)
-RULE = "#E0E7F3"          # hour lines
-RULE_STRONG = "#C6D1E6"   # dividers, decorative borders
-CONTROL_EDGE = "#7A86A6"  # borders of inputs and buttons (3.2:1 on panel)
-MARGIN = "#D4505C"        # the red margin line and the "now" line
-TODAY_TINT = "#F1F5FD"
-BREAK_FILL = "#CBD3E3"
-FREE_FILL = "#E4F1E8"       # free time (ink on it is 7:1)
-ERROR = "#B3333F"
-WARN = "#7A4F00"
-
-# priority -> (soft fill, strong edge). White text on every edge is at least 4.8:1.
-PRIORITY = {
-    "CRITICAL": ("#F7D6D9", "#B93A45"),
-    "HIGH": ("#FBEAB9", "#8F6200"),
-    "NORMAL": ("#D9E5F9", "#3F6BB3"),
-    "LOW": ("#DDEBE2", "#4A7C61"),
+# ── Google Calendar Light Palette ──────────────────────────────────────────
+LIGHT_PALETTE = {
+    "PAPER": "#FFFFFF",          # main grid background
+    "PANEL": "#F8F9FA",          # sidebar & inspector background
+    "HEADER": "#FFFFFF",         # top app bar
+    "WHITE": "#FFFFFF",
+    "SURFACE_HOVER": "#F1F3F4",
+    "ACCENT": "#1A73E8",         # Google Blue
+    "ACCENT_HOVER": "#1557B0",
+    "ACCENT_SOFT": "#E8F0FE",    # selected mini-cal week / active pill
+    "INK": "#3C4043",            # primary Google dark gray text
+    "INK_SOFT": "#5F6368",       # secondary text
+    "INK_FAINT": "#70757A",      # hour labels & muted text
+    "RULE": "#DADCE0",           # hairline grid lines
+    "RULE_STRONG": "#DADCE0",    # section dividers
+    "CONTROL_EDGE": "#DADCE0",   # input & button borders
+    "NOW_LINE": "#EA4335",       # Google Red "now" indicator
+    "TODAY_TINT": "#F8FAFD",     # subtle tint on today's column
+    "BREAK_FILL": "#F1F3F4",
+    "FREE_FILL": "#E6F4EA",      # soft Google Green tint
+    "ERROR": "#D93025",
+    "WARN": "#E37400",
+    # priority -> (solid_event_fill, strong_accent_edge, text_on_solid)
+    "PRIORITY": {
+        "CRITICAL": ("#D93025", "#A50E0E", "#FFFFFF"),  # Tomato
+        "HIGH": ("#F29900", "#E37400", "#FFFFFF"),      # Tangerine
+        "NORMAL": ("#1A73E8", "#174EA6", "#FFFFFF"),    # Blueberry / Google Blue
+        "LOW": ("#1E8E3E", "#137333", "#FFFFFF"),       # Sage
+    },
 }
+
+# ── Google Calendar Material Dark Palette ──────────────────────────────────
+DARK_PALETTE = {
+    "PAPER": "#202124",
+    "PANEL": "#292A2D",
+    "HEADER": "#202124",
+    "WHITE": "#303134",
+    "SURFACE_HOVER": "#3C4043",
+    "ACCENT": "#8AB4F8",
+    "ACCENT_HOVER": "#AECBFA",
+    "ACCENT_SOFT": "#394457",
+    "INK": "#E8EAED",
+    "INK_SOFT": "#9AA0A6",
+    "INK_FAINT": "#80868B",
+    "RULE": "#3C4043",
+    "RULE_STRONG": "#5F6368",
+    "CONTROL_EDGE": "#5F6368",
+    "NOW_LINE": "#F28B82",
+    "TODAY_TINT": "#28292D",
+    "BREAK_FILL": "#35363A",
+    "FREE_FILL": "#26382C",
+    "ERROR": "#F28B82",
+    "WARN": "#FDD663",
+    "PRIORITY": {
+        "CRITICAL": ("#F28B82", "#EE675C", "#202124"),
+        "HIGH": ("#FDD663", "#FCC934", "#202124"),
+        "NORMAL": ("#8AB4F8", "#669DF6", "#202124"),
+        "LOW": ("#81C995", "#5BB974", "#202124"),
+    },
+}
+
 PRIORITY_LABELS = [("CRITICAL", "Critical"), ("HIGH", "High"), ("NORMAL", "Normal"), ("LOW", "Low")]
 PRIORITY_LABEL = dict(PRIORITY_LABELS)
-# ── Dark mode palette ───────────────────────────────────────────────────────
-DARK_PAPER = "#2E3548"
-DARK_PANEL = "#1E272E"
-DARK_WHITE = "#575F77"
-DARK_INK = "#FAFBFE"
-DARK_INK_SOFT = "#8892B0"
-DARK_INK_FAINT = "#7D85A2"
-DARK_RULE = "#4A5568"
-DARK_RULE_STRONG = "#5A6B8A"
-DARK_CONTROL_EDGE = "#A0AEC0"
-DARK_MARGIN = "#EF5350"
-DARK_TODAY_TINT = "#31363F"
-DARK_BREAK_FILL = "#4A5568"
-DARK_FREE_FILL = "#2D3748"
-DARK_ERROR = "#FC8181"
-DARK_WARN = "#F6E05E"
-DARK_PRIORITY = {
-    "CRITICAL": ("#FF7875", "#FF5252"),
-    "HIGH": ("#F6C67F", "#E67E22"),
-    "NORMAL": ("#68D391", "#27AE60"),
-    "LOW": ("#8257FA", "#71717A"),
-}
-
-# Global dark mode state
 DARK_MODE = False
 
 
-def _get_palette():
-    """Return the appropriate colour palette dict based on the current mode."""
-    if DARK_MODE:
-        return {
-            "PAPER": DARK_PAPER,
-            "PANEL": DARK_PANEL,
-            "WHITE": DARK_WHITE,
-            "INK": DARK_INK,
-            "INK_SOFT": DARK_INK_SOFT,
-            "INK_FAINT": DARK_INK_FAINT,
-            "RULE": DARK_RULE,
-            "RULE_STRONG": DARK_RULE_STRONG,
-            "CONTROL_EDGE": DARK_CONTROL_EDGE,
-            "MARGIN": DARK_MARGIN,
-            "TODAY_TINT": DARK_TODAY_TINT,
-            "BREAK_FILL": DARK_BREAK_FILL,
-            "FREE_FILL": DARK_FREE_FILL,
-            "ERROR": DARK_ERROR,
-            "WARN": DARK_WARN,
-            "PRIORITY": DARK_PRIORITY,
-        }
-    else:
-        return {
-            "PAPER": PAPER,
-            "PANEL": PANEL,
-            "WHITE": WHITE,
-            "INK": INK,
-            "INK_SOFT": INK_SOFT,
-            "INK_FAINT": INK_FAINT,
-            "RULE": RULE,
-            "RULE_STRONG": RULE_STRONG,
-            "CONTROL_EDGE": CONTROL_EDGE,
-            "MARGIN": MARGIN,
-            "TODAY_TINT": TODAY_TINT,
-            "BREAK_FILL": BREAK_FILL,
-            "FREE_FILL": FREE_FILL,
-            "ERROR": ERROR,
-            "WARN": WARN,
-            "PRIORITY": PRIORITY,
-        }
+def _get_palette() -> dict[str, Any]:
+    return DARK_PALETTE if DARK_MODE else LIGHT_PALETTE
+
 
 DAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
-DAY_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+DAY_SHORT = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
 DAY_LONG = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 SNAP = 15
 
@@ -209,7 +177,6 @@ def week_start(day: date) -> date:
 
 
 def clean_id(text: str, what: str) -> str:
-    """An ID is part of generated rule names, so keep it simple and unambiguous."""
     value = text.strip()
     if not value:
         raise ValueError(f"Give the {what} an ID.")
@@ -227,7 +194,6 @@ def unique_id(base: str, taken: set[str]) -> str:
 
 
 def allocate_id(base: str, taken: set[str]) -> str:
-    """Prefer ``base`` itself; only suffix when that ID is already used."""
     if base not in taken:
         return base
     n, candidate = 2, f"{base}_2"
@@ -272,7 +238,6 @@ def empty_config() -> dict[str, Any]:
 
 
 def _school_template() -> dict[str, Any]:
-    """Explicit opt-in starter template; never loaded as an implicit fallback."""
     return {
         "groups": [{"id": "school", "name": "School", "description": "Weekday school timetable"}],
         "timetables": [{
@@ -296,8 +261,8 @@ class Block:
     name: str
     priority: str = "NORMAL"
     rule: Any = None
-    tt: dict | None = None      # the timetable this block belongs to
-    act: dict | None = None     # the timetable slot (activity) behind a "slot" block
+    tt: dict | None = None
+    act: dict | None = None
     period: int = 0
 
     @property
@@ -314,40 +279,49 @@ class Block:
 
 
 class Chips(tk.Frame):
-    """A row of colour-coded radio chips (used for priority). Keyboard: Tab, then Space/Enter."""
+    """Google-style color-coded priority chips."""
 
-    def __init__(self, master, options, variable, font, colors=None):
-        super().__init__(master, bg=PANEL)
+    def __init__(self, master, options, variable, font, use_default=False):
+        pal = _get_palette()
+        super().__init__(master, bg=pal["PANEL"])
         self.variable = variable
-        self.colors = colors or PRIORITY
+        self.use_default = use_default
         self.chips: dict[str, tk.Label] = {}
         for value, label in options:
             chip = tk.Label(
-                self, text=label, font=font, padx=6, pady=4, cursor="hand2",
-                takefocus=True, highlightthickness=2, highlightbackground=PANEL, highlightcolor=INK,
+                self, text=label, font=font, padx=8, pady=4, cursor="hand2",
+                takefocus=True, highlightthickness=1,
             )
-            chip.pack(side="left", padx=(0, 3))
+            chip.pack(side="left", padx=(0, 4))
             chip.bind("<Button-1>", lambda _e, v=value: variable.set(v))
             chip.bind("<space>", lambda _e, v=value: variable.set(v))
             chip.bind("<Return>", lambda _e, v=value: variable.set(v))
             self.chips[value] = chip
-        variable.trace_add("write", lambda *_: self._paint())
-        self._paint()
+        variable.trace_add("write", lambda *_: self.restyle())
+        self.restyle()
 
-    def _paint(self):
+    def restyle(self):
+        pal = _get_palette()
+        self.configure(bg=pal["PANEL"])
         current = self.variable.get()
         for value, chip in self.chips.items():
-            fill, edge = self.colors.get(value, (WHITE, INK_SOFT))
-            if value == current:
-                chip.configure(bg=edge, fg=WHITE)
+            if value == "":
+                fill, edge, fg_on = pal["WHITE"], pal["INK_SOFT"], pal["WHITE"]
             else:
-                chip.configure(bg=fill, fg=INK)
+                fill, edge, fg_on = pal["PRIORITY"].get(value, pal["PRIORITY"]["NORMAL"])
+            if value == current:
+                chip.configure(bg=edge if value == "" else fill, fg=fg_on,
+                               highlightbackground=pal["INK"], highlightcolor=pal["INK"])
+            else:
+                chip.configure(bg=pal["WHITE"], fg=pal["INK"],
+                               highlightbackground=pal["CONTROL_EDGE"], highlightcolor=pal["ACCENT"])
 
 
 class ScrollFrame(tk.Frame):
     """A vertically scrolling container. Put children in ``.body``."""
 
-    def __init__(self, master, bg=PANEL):
+    def __init__(self, master, bg=None):
+        bg = bg or _get_palette()["PANEL"]
         super().__init__(master, bg=bg)
         self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0)
         self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
@@ -361,6 +335,11 @@ class ScrollFrame(tk.Frame):
         for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self.bind_all(sequence, self._wheel, add="+")
 
+    def set_bg(self, bg: str):
+        self.configure(bg=bg)
+        self.canvas.configure(bg=bg)
+        self.body.configure(bg=bg)
+
     def _over_me(self, event) -> bool:
         widget = self.winfo_containing(event.x_root, event.y_root)
         while widget is not None:
@@ -372,12 +351,7 @@ class ScrollFrame(tk.Frame):
     def _wheel(self, event):
         if not self._over_me(event) or self.canvas.yview() == (0.0, 1.0):
             return
-        if event.num == 4:
-            step = -1
-        elif event.num == 5:
-            step = 1
-        else:
-            step = -1 if event.delta > 0 else 1
+        step = -1 if (event.num == 4 or getattr(event, "delta", 0) > 0) else 1
         self.canvas.yview_scroll(step * 2, "units")
 
     def to_top(self):
@@ -394,8 +368,8 @@ class UnifiedCalendarGUI:
         focus: str | None = None,
     ):
         self.root = root
-        root.title("cal")
-        root.geometry("1360x840")
+        root.title("Calendar")
+        root.geometry("1380x860")
         root.minsize(1100, 660)
         self.k = max(1.0, root.winfo_fpixels("1i") / 96.0)
 
@@ -405,8 +379,8 @@ class UnifiedCalendarGUI:
         self.config: dict[str, Any] = empty_config()
 
         self.view = tk.StringVar(value="Week")
-        self.show_free = tk.BooleanVar(value=True)         # empty timetable slots
-        self.show_free_time = tk.BooleanVar(value=False)   # gaps in the day
+        self.show_free = tk.BooleanVar(value=True)
+        self.show_free_time = tk.BooleanVar(value=False)
         self.cmd_var = tk.StringVar()
         self.status_var = tk.StringVar(value="")
         self.title_var = tk.StringVar()
@@ -417,22 +391,22 @@ class UnifiedCalendarGUI:
         self.hits: list[tuple] = []
         self.mini_hits: list[tuple] = []
         self.sel_key: tuple | None = None
-        self.draft: tuple[date, date, int, int] | None = None   # first day, last day, start, end (minutes)
+        self.draft: tuple[date, date, int, int] | None = None
         self.edit_rule_id: str | None = None
         self.slot_ctx: dict[str, Any] | None = None
-        self.sl_groups: list[str] = []      # group ids the open slot will belong to
+        self.sl_groups: list[str] = []
         self._group_choice: dict[str, str] = {}
-        self.tt_id: str | None = None       # timetable open in the inspector
-        self.group_sel: str | None = None   # group open in the inspector
+        self.tt_id: str | None = None
+        self.group_sel: str | None = None
         self.hour_range = (6, 22)
         self._undo: list[tuple] = []
         self._press: tuple[int, int] | None = None
         self._dragged = False
         self._redraw_job = None
         self._break_rows: list[dict[str, Any]] = []
-        self.fill_ctx: dict[str, Any] | None = None   # a timetable range being filled
-        self.edit_source: date | None = None          # the day of the occurrence open in the event panel
-        self.handle: tuple | None = None              # the fill handle on the selected slot
+        self.fill_ctx: dict[str, Any] | None = None
+        self.edit_source: date | None = None
+        self.handle: tuple | None = None
         self._fill_drag: dict[str, Any] | None = None
         self._fill_preview: tuple | None = None
         self._press_ghost: Block | None = None
@@ -440,6 +414,7 @@ class UnifiedCalendarGUI:
         self._cmd_pos = 0
         self._conflicts: list[dict] = []
         self._member_refs: list[tuple[str, str]] = []
+        self._chip_widgets: list[Chips] = []
 
         self._make_fonts()
         self._make_styles()
@@ -463,91 +438,145 @@ class UnifiedCalendarGUI:
         def pick(*names):
             return next((n for n in names if n in families), tkfont.nametofont("TkDefaultFont").actual("family"))
 
-        ui = pick("Segoe UI", "Noto Sans", "Helvetica Neue", "DejaVu Sans")
-        head = pick("Bahnschrift", "Segoe UI Semibold", "Segoe UI", "Noto Sans", "DejaVu Sans")
+        ui = pick("Segoe UI", "Roboto", "Noto Sans", "Helvetica Neue", "DejaVu Sans")
+        head = pick("Segoe UI", "Roboto", "Noto Sans", "DejaVu Sans")
         self.f_ui = tkfont.Font(family=ui, size=10)
         self.f_small = tkfont.Font(family=ui, size=9)
         self.f_bold = tkfont.Font(family=ui, size=10, weight="bold")
         self.f_block = tkfont.Font(family=ui, size=9, weight="bold")
         self.f_hour = tkfont.Font(family=ui, size=8)
-        self.f_title = tkfont.Font(family=head, size=17, weight="bold")
+        self.f_title = tkfont.Font(family=head, size=16)
         self.f_head = tkfont.Font(family=head, size=12, weight="bold")
-        self.f_num = tkfont.Font(family=head, size=15, weight="bold")
+        self.f_num = tkfont.Font(family=head, size=15)
+        self.f_create = tkfont.Font(family=head, size=10, weight="bold")
         self.root.option_add("*TCombobox*Listbox.font", self.f_ui)
 
     def _make_styles(self):
-        palette = _get_palette()
+        pal = _get_palette()
         style = ttk.Style(self.root)
         style.theme_use("clam")
-        style.configure(".", background=palette["PANEL"], foreground=palette["INK"], font=self.f_ui,
-                        bordercolor=palette["CONTROL_EDGE"], focuscolor=palette["INK"])
-        style.configure("TFrame", background=palette["PANEL"])
-        style.configure("TLabel", background=palette["PANEL"], foreground=palette["INK"])
-        style.configure("TEntry", fieldbackground=palette["WHITE"], padding=5, bordercolor=palette["CONTROL_EDGE"],
-                        lightcolor=palette["WHITE"], darkcolor=palette["WHITE"])
-        style.map("TEntry", bordercolor=[("focus", palette["INK"])])
-        style.configure("TCombobox", fieldbackground=palette["WHITE"], background=palette["WHITE"], padding=5,
-                        arrowcolor=palette["INK_SOFT"],
-                        bordercolor=palette["CONTROL_EDGE"], lightcolor=palette["WHITE"], darkcolor=palette["WHITE"])
-        style.map("TCombobox", bordercolor=[("focus", palette["INK"])], fieldbackground=[("readonly", palette["WHITE"])],
-                  selectbackground=[("readonly", palette["WHITE"])], selectforeground=[("readonly", palette["INK"])])
-        style.configure("TButton", padding=(10, 5), width=0, background=palette["WHITE"], bordercolor=palette["CONTROL_EDGE"],
-                        relief="flat")
-        style.map("TButton", background=[("active", "#E3EAF6")], bordercolor=[("focus", palette["INK"])])
-        style.configure("Accent.TButton", background=palette["INK"], foreground=palette["WHITE"], bordercolor=palette["INK"])
-        style.map("Accent.TButton", background=[("active", "#2D3D69")])
-        style.configure("Danger.TButton", background=palette["WHITE"], foreground=palette["ERROR"], bordercolor=palette["ERROR"])
-        style.map("Danger.TButton", background=[("active", "#F7E4E6")])
-        style.configure("Quiet.TButton", background=palette["PANEL"], bordercolor=palette["PANEL"], foreground=palette["INK_SOFT"])
-        style.map("Quiet.TButton", background=[("active", "#E1E8F4")], foreground=[("active", palette["INK"])],
-                  bordercolor=[("focus", palette["INK"])])
-        style.configure("Nav.TButton", padding=(9, 5), background=palette["WHITE"], bordercolor=palette["CONTROL_EDGE"])
-        style.configure("Seg.Toolbutton", padding=(14, 5), width=0, background=palette["WHITE"], foreground=palette["INK_SOFT"],
-                        bordercolor=palette["CONTROL_EDGE"])
-        style.map("Seg.Toolbutton", background=[("selected", palette["INK"]), ("active", "#E3EAF6")],
-                  foreground=[("selected", palette["WHITE"])])
-        style.configure("Day.Toolbutton", padding=(4, 4), width=0, background=palette["WHITE"], foreground=palette["INK_SOFT"],
-                        bordercolor=palette["CONTROL_EDGE"])
-        style.map("Day.Toolbutton", background=[("selected", palette["INK"]), ("active", "#E3EAF6")],
-                  foreground=[("selected", palette["WHITE"])])
-        style.configure("TCheckbutton", background=palette["PANEL"], foreground=palette["INK"])
-        style.configure("Vertical.TScrollbar", background=palette["RULE_STRONG"], troughcolor=palette["PAPER"],
-                        bordercolor=palette["PAPER"], arrowcolor=palette["INK_SOFT"])
+        style.configure(".", background=pal["PANEL"], foreground=pal["INK"], font=self.f_ui,
+                        bordercolor=pal["CONTROL_EDGE"], focuscolor=pal["ACCENT"])
+        style.configure("TFrame", background=pal["PANEL"])
+        style.configure("TLabel", background=pal["PANEL"], foreground=pal["INK"])
+        style.configure("TEntry", fieldbackground=pal["WHITE"], foreground=pal["INK"], padding=6,
+                        bordercolor=pal["CONTROL_EDGE"], lightcolor=pal["WHITE"], darkcolor=pal["WHITE"])
+        style.map("TEntry", bordercolor=[("focus", pal["ACCENT"])])
+        style.configure("TCombobox", fieldbackground=pal["WHITE"], background=pal["WHITE"], foreground=pal["INK"],
+                        padding=6, arrowcolor=pal["INK_SOFT"], bordercolor=pal["CONTROL_EDGE"],
+                        lightcolor=pal["WHITE"], darkcolor=pal["WHITE"])
+        style.map("TCombobox", bordercolor=[("focus", pal["ACCENT"])], fieldbackground=[("readonly", pal["WHITE"])],
+                  selectbackground=[("readonly", pal["WHITE"])], selectforeground=[("readonly", pal["INK"])])
+        style.configure("TButton", padding=(12, 6), width=0, background=pal["WHITE"], foreground=pal["INK"],
+                        bordercolor=pal["CONTROL_EDGE"], relief="flat")
+        style.map("TButton", background=[("active", pal["SURFACE_HOVER"])], bordercolor=[("focus", pal["ACCENT"])])
+        style.configure("Accent.TButton", background=pal["ACCENT"], foreground="#202124" if DARK_MODE else "#FFFFFF",
+                        bordercolor=pal["ACCENT"])
+        style.map("Accent.TButton", background=[("active", pal["ACCENT_HOVER"])])
+        style.configure("Danger.TButton", background=pal["WHITE"], foreground=pal["ERROR"], bordercolor=pal["ERROR"])
+        style.map("Danger.TButton", background=[("active", pal["SURFACE_HOVER"])])
+        style.configure("Quiet.TButton", background=pal["PANEL"], bordercolor=pal["PANEL"], foreground=pal["INK_SOFT"])
+        style.map("Quiet.TButton", background=[("active", pal["SURFACE_HOVER"])], foreground=[("active", pal["INK"])],
+                  bordercolor=[("focus", pal["ACCENT"])])
+        style.configure("Nav.TButton", padding=(10, 5), background=pal["HEADER"], foreground=pal["INK"],
+                        bordercolor=pal["CONTROL_EDGE"])
+        style.map("Nav.TButton", background=[("active", pal["SURFACE_HOVER"])])
+        style.configure("Seg.Toolbutton", padding=(14, 5), width=0, background=pal["HEADER"], foreground=pal["INK_SOFT"],
+                        bordercolor=pal["CONTROL_EDGE"])
+        style.map("Seg.Toolbutton", background=[("selected", pal["ACCENT_SOFT"]), ("active", pal["SURFACE_HOVER"])],
+                  foreground=[("selected", pal["ACCENT"])])
+        style.configure("Day.Toolbutton", padding=(4, 4), width=0, background=pal["WHITE"], foreground=pal["INK_SOFT"],
+                        bordercolor=pal["CONTROL_EDGE"])
+        style.map("Day.Toolbutton", background=[("selected", pal["ACCENT"]), ("active", pal["SURFACE_HOVER"])],
+                  foreground=[("selected", "#202124" if DARK_MODE else "#FFFFFF")])
+        style.configure("TCheckbutton", background=pal["PANEL"], foreground=pal["INK"])
+        style.map("TCheckbutton", background=[("active", pal["PANEL"])])
+        style.configure("Vertical.TScrollbar", background=pal["RULE_STRONG"], troughcolor=pal["PAPER"],
+                        bordercolor=pal["PAPER"], arrowcolor=pal["INK_SOFT"])
+
+    def _recolor_tree(self, widget, old_panels, old_papers, old_whites):
+        pal = _get_palette()
+        try:
+            cls = widget.winfo_class()
+            if cls in ("Frame", "Labelframe"):
+                bg = widget.cget("bg")
+                if bg in old_panels:
+                    widget.configure(bg=pal["PANEL"])
+                elif bg in old_papers:
+                    widget.configure(bg=pal["PAPER"])
+                elif bg in old_whites:
+                    widget.configure(bg=pal["WHITE"])
+                else:
+                    widget.configure(bg=pal["RULE"])
+            elif cls == "Label":
+                bg = widget.cget("bg")
+                widget.configure(bg=pal["WHITE"] if bg in old_whites else pal["PANEL"])
+                fg = widget.cget("fg")
+                if fg in (LIGHT_PALETTE["INK"], DARK_PALETTE["INK"]):
+                    widget.configure(fg=pal["INK"])
+                elif fg in (LIGHT_PALETTE["INK_SOFT"], DARK_PALETTE["INK_SOFT"]):
+                    widget.configure(fg=pal["INK_SOFT"])
+                elif fg in (LIGHT_PALETTE["INK_FAINT"], DARK_PALETTE["INK_FAINT"]):
+                    widget.configure(fg=pal["INK_FAINT"])
+            elif cls == "Listbox":
+                widget.configure(bg=pal["WHITE"], fg=pal["INK"], highlightbackground=pal["CONTROL_EDGE"],
+                                 highlightcolor=pal["ACCENT"], selectbackground=pal["ACCENT"],
+                                 selectforeground="#202124" if DARK_MODE else "#FFFFFF")
+            elif cls == "Canvas":
+                if widget not in (self.head, self.body):
+                    widget.configure(bg=pal["PANEL"])
+        except tk.TclError:
+            pass
+        for child in widget.winfo_children():
+            self._recolor_tree(child, old_panels, old_papers, old_whites)
 
     def _toggle_dark_mode(self):
-        """Toggle dark mode on/off and rebuild styles."""
         global DARK_MODE
         DARK_MODE = not DARK_MODE
+        pal = _get_palette()
         self._make_styles()
-        # Update key tk widget backgrounds
-        palette = _get_palette()
-        if hasattr(self, 'root') and self.root:
-            self.root.configure(bg=palette["PANEL"])
-        # Update top-level frames that were created in _build
-        try:
-            for child in self.root.winfo_children():
-                if isinstance(child, tk.Frame):
-                    child.configure(bg=palette["PANEL"])
-        except Exception:
-            pass
+        self.root.configure(bg=pal["PANEL"])
+        self.side.set_bg(pal["PANEL"])
+        self.inspector.set_bg(pal["PANEL"])
+        self.head.configure(bg=pal["PAPER"], highlightbackground=pal["PAPER"])
+        self.body.configure(bg=pal["PAPER"], highlightbackground=pal["PAPER"], highlightcolor=pal["ACCENT"])
+        old_panels = {LIGHT_PALETTE["PANEL"], DARK_PALETTE["PANEL"], LIGHT_PALETTE["HEADER"], DARK_PALETTE["HEADER"]}
+        old_papers = {LIGHT_PALETTE["PAPER"], DARK_PALETTE["PAPER"]}
+        old_whites = {LIGHT_PALETTE["WHITE"], DARK_PALETTE["WHITE"]}
+        self._recolor_tree(self.root, old_panels, old_papers, old_whites)
+        self._paint_create_btn()
+        self._draw_legend()
+        for chip in self._chip_widgets:
+            chip.restyle()
+        self._refresh_sidebar()
+        self._redraw()
 
     # ── layout ─────────────────────────────────────────────────────────────
     def _build(self):
-        palette = _get_palette()
+        pal = _get_palette()
         root = self.root
-        root.configure(bg=palette["PANEL"])
+        root.configure(bg=pal["PANEL"])
         root.columnconfigure(0, weight=1)
         root.rowconfigure(2, weight=1)
 
-        # toolbar
-        bar = tk.Frame(root, bg=palette["PANEL"], padx=self.S(14), pady=self.S(10))
+        # Google Calendar Top App Bar
+        bar = tk.Frame(root, bg=pal["HEADER"], padx=self.S(16), pady=self.S(10))
         bar.grid(row=0, column=0, sticky="ew")
-        ttk.Button(bar, text="‹", style="Nav.TButton", width=2, command=lambda: self._step(-1)).pack(side="left")
-        ttk.Button(bar, text="›", style="Nav.TButton", width=2, command=lambda: self._step(1)).pack(side="left", padx=(4, 8))
-        ttk.Button(bar, text="Today", style="Nav.TButton", command=self._today).pack(side="left")
-        tk.Label(bar, textvariable=self.title_var, font=self.f_title, bg=palette["PANEL"], fg=palette["INK"]).pack(side="left", padx=self.S(18))
 
-        files = ttk.Menubutton(bar, text="Files")
+        # App emblem + title
+        badge = tk.Canvas(bar, width=self.S(28), height=self.S(28), bg=pal["HEADER"], highlightthickness=0)
+        badge.pack(side="left", padx=(0, self.S(10)))
+        badge.create_rectangle(2, 2, self.S(26), self.S(26), fill="#1A73E8", outline="")
+        badge.create_rectangle(2, 2, self.S(26), self.S(8), fill="#1557B0", outline="")
+        badge.create_text(self.S(14), self.S(17), text=str(date.today().day), fill="#FFFFFF", font=self.f_small)
+
+        tk.Label(bar, text="Calendar", font=self.f_title, bg=pal["HEADER"], fg=pal["INK"]).pack(side="left", padx=(0, self.S(24)))
+        ttk.Button(bar, text="Today", style="Nav.TButton", command=self._today).pack(side="left")
+        ttk.Button(bar, text="‹", style="Nav.TButton", width=2, command=lambda: self._step(-1)).pack(side="left", padx=(self.S(12), 2))
+        ttk.Button(bar, text="›", style="Nav.TButton", width=2, command=lambda: self._step(1)).pack(side="left", padx=(2, self.S(14)))
+        tk.Label(bar, textvariable=self.title_var, font=self.f_title, bg=pal["HEADER"], fg=pal["INK"]).pack(side="left")
+
+        files = ttk.Menubutton(bar, text="⚙  Menu")
         menu = tk.Menu(files, tearoff=False, font=self.f_ui)
         menu.add_command(label="Open calendar…", command=self._browse_calendar)
         menu.add_command(label="Open timetables and groups…", command=self._browse_config)
@@ -556,35 +585,39 @@ class UnifiedCalendarGUI:
         menu.add_command(label="Show calendar as commands…", command=self._show_commands)
         menu.add_command(label="Export timetables to another calendar…", command=self._export_calendar_as)
         menu.add_separator()
-        menu.add_command(label="Dark Mode", command=self._toggle_dark_mode, state="normal")
+        menu.add_command(label="Toggle Dark Mode    Ctrl+D", command=self._toggle_dark_mode)
         menu.add_command(label="Undo last change    Ctrl+Z", command=self._undo_last)
         files["menu"] = menu
         files.pack(side="right")
-        ttk.Button(bar, text="New event", style="Accent.TButton", command=self._new_event).pack(side="right", padx=10)
-        self.conflicts_btn = ttk.Button(bar, text="Conflicts", command=self._show_conflicts)
-        self.conflicts_btn.pack(side="right")
-        seg = tk.Frame(bar, bg=PANEL)
-        seg.pack(side="right", padx=10)
+
+        seg = tk.Frame(bar, bg=pal["HEADER"])
+        seg.pack(side="right", padx=self.S(12))
         for label in ("Week", "Month"):
             ttk.Radiobutton(seg, text=label, value=label, variable=self.view, style="Seg.Toolbutton").pack(side="left")
 
-        tk.Frame(root, bg=RULE_STRONG, height=1).grid(row=1, column=0, sticky="ew")
+        self.conflicts_btn = ttk.Button(bar, text="Conflicts", command=self._show_conflicts)
+        self.conflicts_btn.pack(side="right")
 
-        # three columns: sidebar | grid | inspector
-        main = tk.Frame(root, bg=PANEL)
+        tk.Frame(root, bg=pal["RULE"], height=1).grid(row=1, column=0, sticky="ew")
+
+        # Three columns: Left Drawer | Main Calendar Grid | Right Inspector
+        main = tk.Frame(root, bg=pal["PANEL"])
         main.grid(row=2, column=0, sticky="nsew")
         main.rowconfigure(0, weight=1)
         main.columnconfigure(2, weight=1)
-        self.side = ScrollFrame(main, PANEL)
-        self.side.configure(width=self.S(244))
+
+        self.side = ScrollFrame(main, pal["PANEL"])
+        self.side.configure(width=self.S(256))
         self.side.grid(row=0, column=0, sticky="ns")
         self.side.pack_propagate(False)
-        tk.Frame(main, bg=RULE_STRONG, width=1).grid(row=0, column=1, sticky="ns")
-        center = tk.Frame(main, bg=PAPER)
+        tk.Frame(main, bg=pal["RULE"], width=1).grid(row=0, column=1, sticky="ns")
+
+        center = tk.Frame(main, bg=pal["PAPER"])
         center.grid(row=0, column=2, sticky="nsew")
-        tk.Frame(main, bg=RULE_STRONG, width=1).grid(row=0, column=3, sticky="ns")
-        self.inspector = ScrollFrame(main, PANEL)
-        self.inspector.configure(width=self.S(344))
+        tk.Frame(main, bg=pal["RULE"], width=1).grid(row=0, column=3, sticky="ns")
+
+        self.inspector = ScrollFrame(main, pal["PANEL"])
+        self.inspector.configure(width=self.S(348))
         self.inspector.grid(row=0, column=4, sticky="ns")
         self.inspector.pack_propagate(False)
 
@@ -592,10 +625,11 @@ class UnifiedCalendarGUI:
         self._build_grid(center)
         self._build_inspector()
 
-        tk.Frame(root, bg=RULE_STRONG, height=1).grid(row=3, column=0, sticky="ew")
-        cmd = tk.Frame(root, bg=PANEL, padx=self.S(14), pady=self.S(7))
+        # Bottom Command & Status Strip
+        tk.Frame(root, bg=pal["RULE"], height=1).grid(row=3, column=0, sticky="ew")
+        cmd = tk.Frame(root, bg=pal["PANEL"], padx=self.S(14), pady=self.S(6))
         cmd.grid(row=4, column=0, sticky="ew")
-        tk.Label(cmd, text="Command", font=self.f_small, bg=PANEL, fg=INK_SOFT).pack(side="left", padx=(0, 8))
+        tk.Label(cmd, text="Quick Command", font=self.f_small, bg=pal["PANEL"], fg=pal["INK_SOFT"]).pack(side="left", padx=(0, 8))
         self.cmd_entry = ttk.Entry(cmd, textvariable=self.cmd_var, font=self.f_ui)
         self.cmd_entry.pack(side="left", fill="x", expand=True)
         ttk.Button(cmd, text="Run", style="Accent.TButton", command=self._run_command).pack(side="left", padx=(8, 0))
@@ -605,78 +639,116 @@ class UnifiedCalendarGUI:
         self.cmd_entry.bind("<Down>", lambda _e: self._history(1))
         self.cmd_entry.bind("<FocusIn>", lambda _e: self.status_var.set(
             "Type a command (? for examples). Days like “wed” mean the next one from the date you’re viewing."))
-        tk.Frame(root, bg=RULE_STRONG, height=1).grid(row=5, column=0, sticky="ew")
-        foot = tk.Frame(root, bg=PANEL, padx=self.S(14), pady=self.S(5))
+
+        tk.Frame(root, bg=pal["RULE"], height=1).grid(row=5, column=0, sticky="ew")
+        foot = tk.Frame(root, bg=pal["PANEL"], padx=self.S(14), pady=self.S(5))
         foot.grid(row=6, column=0, sticky="ew")
-        tk.Label(foot, textvariable=self.status_var, font=self.f_small, bg=PANEL, fg=INK_SOFT).pack(side="left")
+        tk.Label(foot, textvariable=self.status_var, font=self.f_small, bg=pal["PANEL"], fg=pal["INK_SOFT"]).pack(side="left")
         self.files_var = tk.StringVar()
-        tk.Label(foot, textvariable=self.files_var, font=self.f_small, bg=PANEL, fg=INK_FAINT).pack(side="right")
+        tk.Label(foot, textvariable=self.files_var, font=self.f_small, bg=pal["PANEL"], fg=pal["INK_FAINT"]).pack(side="right")
+
+    def _paint_create_btn(self):
+        pal = _get_palette()
+        c = self.create_canvas
+        c.delete("all")
+        c.configure(bg=pal["PANEL"])
+        w, h = self.S(136), self.S(44)
+        r = h // 2
+        # Pill shape
+        c.create_oval(2, 2, h - 2, h - 2, fill=pal["WHITE"], outline=pal["CONTROL_EDGE"])
+        c.create_oval(w - h + 2, 2, w - 2, h - 2, fill=pal["WHITE"], outline=pal["CONTROL_EDGE"])
+        c.create_rectangle(r, 2, w - r, h - 2, fill=pal["WHITE"], outline="")
+        c.create_line(r, 2, w - r, 2, fill=pal["CONTROL_EDGE"])
+        c.create_line(r, h - 2, w - r, h - 2, fill=pal["CONTROL_EDGE"])
+        # Google 4-color "+" icon
+        cx, cy, arm = self.S(24), h // 2, self.S(8)
+        c.create_line(cx, cy - arm, cx, cy, fill="#EA4335", width=3)
+        c.create_line(cx, cy, cx, cy + arm, fill="#34A853", width=3)
+        c.create_line(cx - arm, cy, cx, cy, fill="#FBBC05", width=3)
+        c.create_line(cx, cy, cx + arm, cy, fill="#4285F4", width=3)
+        c.create_text(self.S(44), cy, text="Create", anchor="w", font=self.f_create, fill=pal["INK"])
 
     def _build_sidebar(self, side):
+        pal = _get_palette()
         pad = self.S(14)
-        self.mini = tk.Canvas(side, bg=PANEL, highlightthickness=0, width=self.S(204), height=self.S(196))
-        self.mini.pack(padx=pad, pady=(pad, 6), anchor="w")
+
+        # Google Calendar "+ Create" floating pill button
+        self.create_canvas = tk.Canvas(side, width=self.S(136), height=self.S(44), bg=pal["PANEL"],
+                                       highlightthickness=0, cursor="hand2")
+        self.create_canvas.pack(padx=pad, pady=(pad, self.S(10)), anchor="w")
+        self._paint_create_btn()
+        self.create_canvas.bind("<Button-1>", lambda _e: self._new_event())
+
+        # Mini Month Navigator
+        self.mini = tk.Canvas(side, bg=pal["PANEL"], highlightthickness=0, width=self.S(216), height=self.S(198))
+        self.mini.pack(padx=pad, pady=(4, 6), anchor="w")
         self.mini.bind("<Button-1>", self._mini_click)
 
-        tk.Frame(side, bg=RULE_STRONG, height=1).pack(fill="x", padx=pad, pady=8)
-        head = tk.Frame(side, bg=PANEL)
+        tk.Frame(side, bg=pal["RULE"], height=1).pack(fill="x", padx=pad, pady=8)
+        head = tk.Frame(side, bg=pal["PANEL"])
         head.pack(fill="x", padx=pad)
-        tk.Label(head, text="Timetables", font=self.f_bold, bg=PANEL, fg=INK).pack(side="left")
-        add = ttk.Menubutton(head, text="Add", style="Quiet.TButton")
+        tk.Label(head, text="My Timetables", font=self.f_bold, bg=pal["PANEL"], fg=pal["INK"]).pack(side="left")
+        add = ttk.Menubutton(head, text="+", style="Quiet.TButton")
         add_menu = tk.Menu(add, tearoff=False, font=self.f_ui)
         add_menu.add_command(label="School template", command=self._add_school_template)
         add_menu.add_command(label="Blank timetable", command=self._add_blank_timetable)
         add["menu"] = add_menu
         add.pack(side="right")
-        self.tt_rows = tk.Frame(side, bg=PANEL)
+
+        self.tt_rows = tk.Frame(side, bg=pal["PANEL"])
         self.tt_rows.pack(fill="x", padx=pad, pady=(4, 0))
         ttk.Checkbutton(side, text="Show empty timetable slots", variable=self.show_free).pack(
             anchor="w", padx=pad, pady=(8, 0))
-        ttk.Checkbutton(side, text="Show free time", variable=self.show_free_time).pack(
+        ttk.Checkbutton(side, text="Highlight free time gaps", variable=self.show_free_time).pack(
             anchor="w", padx=pad, pady=(4, 0))
 
-        tk.Frame(side, bg=RULE_STRONG, height=1).pack(fill="x", padx=pad, pady=12)
-        head = tk.Frame(side, bg=PANEL)
+        tk.Frame(side, bg=pal["RULE"], height=1).pack(fill="x", padx=pad, pady=12)
+        head = tk.Frame(side, bg=pal["PANEL"])
         head.pack(fill="x", padx=pad)
-        tk.Label(head, text="Groups", font=self.f_bold, bg=PANEL, fg=INK).pack(side="left")
-        ttk.Button(head, text="Add", style="Quiet.TButton", command=self._add_group).pack(side="right")
-        self.group_rows = tk.Frame(side, bg=PANEL)
+        tk.Label(head, text="Groups", font=self.f_bold, bg=pal["PANEL"], fg=pal["INK"]).pack(side="left")
+        ttk.Button(head, text="+", style="Quiet.TButton", command=self._add_group).pack(side="right")
+        self.group_rows = tk.Frame(side, bg=pal["PANEL"])
         self.group_rows.pack(fill="x", padx=pad, pady=(4, 0))
 
-        tk.Frame(side, bg=RULE_STRONG, height=1).pack(fill="x", padx=pad, pady=12)
-        legend = tk.Canvas(side, bg=PANEL, highlightthickness=0, width=self.S(204), height=self.S(172))
-        legend.pack(padx=pad, pady=(0, pad), anchor="w")
+        tk.Frame(side, bg=pal["RULE"], height=1).pack(fill="x", padx=pad, pady=12)
+        self.legend_canvas = tk.Canvas(side, bg=pal["PANEL"], highlightthickness=0, width=self.S(216), height=self.S(168))
+        self.legend_canvas.pack(padx=pad, pady=(0, pad), anchor="w")
+        self._draw_legend()
+
+    def _draw_legend(self):
+        pal = _get_palette()
+        legend = self.legend_canvas
+        legend.delete("all")
+        legend.configure(bg=pal["PANEL"])
         y = self.S(4)
         for value, label in PRIORITY_LABELS:
-            fill, edge = PRIORITY[value]
-            legend.create_rectangle(0, y, self.S(18), y + self.S(14), fill=fill, outline="")
-            legend.create_rectangle(0, y, self.S(4), y + self.S(14), fill=edge, outline="")
-            legend.create_text(self.S(28), y + self.S(7), text=label, anchor="w", font=self.f_small, fill=INK_SOFT)
-            y += self.S(22)
-        legend.create_rectangle(0, y, self.S(18), y + self.S(14), fill=BREAK_FILL, stipple="gray50", outline="")
-        legend.create_text(self.S(28), y + self.S(7), text="Break", anchor="w", font=self.f_small, fill=INK_SOFT)
-        y += self.S(22)
-        legend.create_rectangle(0, y, self.S(18), y + self.S(14), fill=PAPER, outline=CONTROL_EDGE, dash=(3, 2))
-        legend.create_text(self.S(28), y + self.S(7), text="Empty timetable slot", anchor="w", font=self.f_small, fill=INK_SOFT)
-        y += self.S(22)
-        legend.create_rectangle(0, y, self.S(18), y + self.S(14), fill=FREE_FILL, outline="")
-        legend.create_text(self.S(28), y + self.S(7), text="Free time", anchor="w", font=self.f_small, fill=INK_SOFT)
+            fill, edge, _ = pal["PRIORITY"][value]
+            legend.create_oval(2, y + 1, self.S(14), y + self.S(13), fill=fill, outline="")
+            legend.create_text(self.S(24), y + self.S(7), text=label, anchor="w", font=self.f_small, fill=pal["INK_SOFT"])
+            y += self.S(21)
+        legend.create_rectangle(2, y + 1, self.S(14), y + self.S(13), fill=pal["BREAK_FILL"], outline=pal["RULE"])
+        legend.create_text(self.S(24), y + self.S(7), text="Break", anchor="w", font=self.f_small, fill=pal["INK_SOFT"])
+        y += self.S(21)
+        legend.create_rectangle(2, y + 1, self.S(14), y + self.S(13), fill=pal["PAPER"], outline=pal["CONTROL_EDGE"], dash=(2, 2))
+        legend.create_text(self.S(24), y + self.S(7), text="Empty timetable slot", anchor="w", font=self.f_small, fill=pal["INK_SOFT"])
+        y += self.S(21)
+        legend.create_rectangle(2, y + 1, self.S(14), y + self.S(13), fill=pal["FREE_FILL"], outline="")
+        legend.create_text(self.S(24), y + self.S(7), text="Free time", anchor="w", font=self.f_small, fill=pal["INK_SOFT"])
 
     def _build_grid(self, parent):
+        pal = _get_palette()
         parent.rowconfigure(1, weight=1)
         parent.columnconfigure(0, weight=1)
-        # Both canvases reserve the same 2px border so day columns line up; the
-        # body's border becomes the visible focus ring while the grid has focus.
-        self.head = tk.Canvas(parent, bg=PAPER, highlightthickness=2, highlightbackground=PAPER, height=self.S(66))
+        self.head = tk.Canvas(parent, bg=pal["PAPER"], highlightthickness=2, highlightbackground=pal["PAPER"], height=self.S(74))
         self.head.grid(row=0, column=0, sticky="ew")
-        self.body = tk.Canvas(parent, bg=PAPER, highlightthickness=2, highlightbackground=PAPER,
-                              highlightcolor=INK, takefocus=True)
+        self.body = tk.Canvas(parent, bg=pal["PAPER"], highlightthickness=2, highlightbackground=pal["PAPER"],
+                              highlightcolor=pal["ACCENT"], takefocus=True)
         self.body.grid(row=1, column=0, sticky="nsew")
         sb = ttk.Scrollbar(parent, orient="vertical", command=self.body.yview)
         sb.grid(row=1, column=1, sticky="ns")
-        tk.Frame(parent, bg=PAPER, width=sb.winfo_reqwidth()).grid(row=0, column=1)
+        tk.Frame(parent, bg=pal["PAPER"], width=sb.winfo_reqwidth()).grid(row=0, column=1)
         self.body.configure(yscrollcommand=sb.set)
-        tk.Frame(parent, bg=RULE_STRONG, height=1).grid(row=0, column=0, sticky="sew")
+        tk.Frame(parent, bg=pal["RULE"], height=1).grid(row=0, column=0, sticky="sew")
         self.body.bind("<Configure>", lambda _e: self._schedule_redraw())
         self.body.bind("<ButtonPress-1>", self._on_press)
         self.body.bind("<B1-Motion>", self._on_drag)
@@ -693,10 +765,12 @@ class UnifiedCalendarGUI:
 
     # ── inspector panels ───────────────────────────────────────────────────
     def _label(self, parent, text):
-        return tk.Label(parent, text=text, font=self.f_small, bg=PANEL, fg=INK_SOFT, anchor="w")
+        pal = _get_palette()
+        return tk.Label(parent, text=text, font=self.f_small, bg=pal["PANEL"], fg=pal["INK_SOFT"], anchor="w")
 
     def _field(self, parent, label, var, values=None, side=None, submit=None):
-        box = tk.Frame(parent, bg=PANEL)
+        pal = _get_palette()
+        box = tk.Frame(parent, bg=pal["PANEL"])
         self._label(box, label).pack(anchor="w")
         if values:
             widget = ttk.Combobox(box, textvariable=var, values=values, state="readonly", font=self.f_ui)
@@ -712,40 +786,39 @@ class UnifiedCalendarGUI:
         return widget
 
     def _pair(self, parent):
-        row = tk.Frame(parent, bg=PANEL)
+        row = tk.Frame(parent, bg=_get_palette()["PANEL"])
         row.pack(fill="x", pady=(0, 10))
         return row
 
     def _message(self, parent, var, color):
-        label = tk.Label(parent, textvariable=var, font=self.f_small, bg=PANEL, fg=color, anchor="w",
+        label = tk.Label(parent, textvariable=var, font=self.f_small, bg=_get_palette()["PANEL"], fg=color, anchor="w",
                          wraplength=self.S(276), justify="left")
         label.pack(fill="x", pady=(0, 6))
         return label
 
     def _build_inspector(self):
+        pal = _get_palette()
         pad = self.S(16)
-        wrap = self.S(276)
+        wrap = self.S(280)
         host = self.inspector.body
         self.panels: dict[str, tk.Frame] = {}
         for name in ("empty", "event", "fill", "slot", "timetable", "group"):
-            self.panels[name] = tk.Frame(host, bg=PANEL, padx=pad, pady=pad)
+            self.panels[name] = tk.Frame(host, bg=pal["PANEL"], padx=pad, pady=pad)
 
         # empty
         p = self.panels["empty"]
-        tk.Label(p, text="Nothing selected", font=self.f_head, bg=PANEL, fg=INK, anchor="w").pack(fill="x")
+        tk.Label(p, text="Event & Slot Details", font=self.f_head, bg=pal["PANEL"], fg=pal["INK"], anchor="w").pack(fill="x")
         tk.Label(
-            p, justify="left", anchor="w", wraplength=wrap, font=self.f_ui, bg=PANEL, fg=INK_SOFT,
-            text=("Drag across the grid to block out time.\nClick an event, a timetable slot or a break to edit it. "
-                  "Click a timetable or a group on the left to change its rules.\n\n"
-                  "Keyboard\n"
-                  "Tab  into the grid\n"
-                  "↑ ↓  next / previous entry\n"
-                  "← →  same time on the next day\n"
-                  "Esc  leave the entry\n"
-                  "PgUp PgDn  previous / next period\n"
-                  "N  new event    T  today\n"
-                  "W  M  week / month\nCtrl+Z  undo"),
-        ).pack(fill="x", pady=(8, 0))
+            p, justify="left", anchor="w", wraplength=wrap, font=self.f_ui, bg=pal["PANEL"], fg=pal["INK_SOFT"],
+            text=("Click + Create or drag across the calendar grid to schedule an event.\n\n"
+                  "Click any existing event, timetable slot, or break to edit it in place.\n\n"
+                  "Shortcuts\n"
+                  "N  New event      T  Jump to Today\n"
+                  "W / M  Switch Week / Month view\n"
+                  "Ctrl+D  Toggle Dark Mode\n"
+                  "Ctrl+Z  Undo last change\n"
+                  "Tab + Arrows  Navigate grid by keyboard"),
+        ).pack(fill="x", pady=(10, 0))
 
         # event
         p = self.panels["event"]
@@ -756,61 +829,65 @@ class UnifiedCalendarGUI:
         self.ev_until, self.ev_reuse_var = tk.StringVar(), tk.StringVar()
         self.ev_days = {d: tk.BooleanVar() for d in DAYS}
         self.ev_hint, self.ev_warn, self.ev_error = tk.StringVar(), tk.StringVar(), tk.StringVar()
-        tk.Label(p, textvariable=self.ev_title, font=self.f_head, bg=PANEL, fg=INK, anchor="w").pack(fill="x", pady=(0, 10))
-        self.ev_reuse = self._field(p, "Reuse an activity you already have", self.ev_reuse_var, values=["–"])
+        tk.Label(p, textvariable=self.ev_title, font=self.f_head, bg=pal["PANEL"], fg=pal["INK"], anchor="w").pack(fill="x", pady=(0, 10))
+        self.ev_reuse = self._field(p, "Reuse an existing activity", self.ev_reuse_var, values=["–"])
         self.ev_reuse.bind("<<ComboboxSelected>>", lambda _e: self._reuse_event())
-        self.ev_name_entry = self._field(p, "Name", self.ev_name, submit=lambda: self._save_event())
+        self.ev_name_entry = self._field(p, "Title", self.ev_name, submit=lambda: self._save_event())
         self._field(p, "Date", self.ev_date, submit=lambda: self._save_event())
         row = self._pair(p)
         self._field(row, "Starts", self.ev_start, side="first", submit=lambda: self._save_event())
         self._field(row, "Ends", self.ev_end, side="last", submit=lambda: self._save_event())
         self._field(p, "Repeats", self.ev_repeat, values=["Once", "Every week", "Every day"])
-        self.ev_repeat_box = tk.Frame(p, bg=PANEL)
+        self.ev_repeat_box = tk.Frame(p, bg=pal["PANEL"])
         self.ev_repeat_box.pack(fill="x")
-        self.ev_days_frame = tk.Frame(self.ev_repeat_box, bg=PANEL)
-        self._label(self.ev_days_frame, "On these days").pack(anchor="w")
-        days = tk.Frame(self.ev_days_frame, bg=PANEL)
+        self.ev_days_frame = tk.Frame(self.ev_repeat_box, bg=pal["PANEL"])
+        self._label(self.ev_days_frame, "Repeat on").pack(anchor="w")
+        days = tk.Frame(self.ev_days_frame, bg=pal["PANEL"])
         days.pack(fill="x", pady=(3, 0))
         for i, d in enumerate(DAYS):
-            ttk.Checkbutton(days, text=DAY_SHORT[i], variable=self.ev_days[d], style="Day.Toolbutton").pack(
+            ttk.Checkbutton(days, text=DAY_SHORT[i][:2], variable=self.ev_days[d], style="Day.Toolbutton").pack(
                 side="left", padx=(0, 3))
-        self.ev_until_frame = tk.Frame(self.ev_repeat_box, bg=PANEL)
+        self.ev_until_frame = tk.Frame(self.ev_repeat_box, bg=pal["PANEL"])
         self._field(self.ev_until_frame, "Repeat until (optional)", self.ev_until, submit=lambda: self._save_event())
-        self._message(p, self.ev_hint, INK_SOFT)
-        self._label(p, "Priority").pack(anchor="w")
-        Chips(p, PRIORITY_LABELS, self.ev_priority, self.f_small).pack(anchor="w", pady=(3, 14))
-        self.ev_msgs = tk.Frame(p, bg=PANEL)     # shown only while there is something to say
-        self._message(self.ev_msgs, self.ev_warn, WARN)
-        self._message(self.ev_msgs, self.ev_error, ERROR)
-        self.ev_fill_box = tk.Frame(p, bg=PANEL)
+        self._message(p, self.ev_hint, pal["INK_SOFT"])
+        self._label(p, "Color / Priority").pack(anchor="w")
+        c1 = Chips(p, PRIORITY_LABELS, self.ev_priority, self.f_small)
+        c1.pack(anchor="w", pady=(3, 14))
+        self._chip_widgets.append(c1)
+
+        self.ev_msgs = tk.Frame(p, bg=pal["PANEL"])
+        self._message(self.ev_msgs, self.ev_warn, pal["WARN"])
+        self._message(self.ev_msgs, self.ev_error, pal["ERROR"])
+        self.ev_fill_box = tk.Frame(p, bg=pal["PANEL"])
         self.ev_fill_box.pack(fill="x")
         self.ev_fill_btn = ttk.Button(self.ev_fill_box, text="Fill timetable slots instead", style="Quiet.TButton",
                                       command=self._event_to_fill)
-        btns = tk.Frame(p, bg=PANEL)
+        btns = tk.Frame(p, bg=pal["PANEL"])
         btns.pack(fill="x", pady=(2, 0))
-        ttk.Button(btns, text="Save event", style="Accent.TButton", command=self._save_event).pack(side="left")
+        ttk.Button(btns, text="Save", style="Accent.TButton", command=self._save_event).pack(side="left")
         self.ev_delete = ttk.Button(btns, text="Delete", command=self._delete_event)
         self.ev_delete.pack(side="left", padx=6)
-        ttk.Button(btns, text="Close", style="Quiet.TButton", command=self._close_panel).pack(side="right")
-        # just one day of a repeating event
-        self.ev_occ_box = tk.Frame(p, bg=PANEL)
+        ttk.Button(btns, text="Cancel", style="Quiet.TButton", command=self._close_panel).pack(side="right")
+
+        # single occurrence override
+        self.ev_occ_box = tk.Frame(p, bg=pal["PANEL"])
         self.ev_occ_box.pack(fill="x")
-        self.ev_occ_frame = tk.Frame(self.ev_occ_box, bg=PANEL)
-        tk.Frame(self.ev_occ_frame, bg=RULE_STRONG, height=1).pack(fill="x", pady=(14, 10))
+        self.ev_occ_frame = tk.Frame(self.ev_occ_box, bg=pal["PANEL"])
+        tk.Frame(self.ev_occ_frame, bg=pal["RULE"], height=1).pack(fill="x", pady=(14, 10))
         self.ev_occ_title, self.ev_occ_msg = tk.StringVar(), tk.StringVar()
         self.ev_occ_date, self.ev_occ_start, self.ev_occ_end = tk.StringVar(), tk.StringVar(), tk.StringVar()
-        tk.Label(self.ev_occ_frame, textvariable=self.ev_occ_title, font=self.f_bold, bg=PANEL, fg=INK, anchor="w").pack(
+        tk.Label(self.ev_occ_frame, textvariable=self.ev_occ_title, font=self.f_bold, bg=pal["PANEL"], fg=pal["INK"], anchor="w").pack(
             fill="x", pady=(0, 2))
-        tk.Label(self.ev_occ_frame, text="Change only this day. The repeating rule stays as it is.", font=self.f_small,
-                 bg=PANEL, fg=INK_SOFT, anchor="w", wraplength=wrap, justify="left").pack(fill="x", pady=(0, 8))
+        tk.Label(self.ev_occ_frame, text="Edit only this single occurrence without changing the series.", font=self.f_small,
+                 bg=pal["PANEL"], fg=pal["INK_SOFT"], anchor="w", wraplength=wrap, justify="left").pack(fill="x", pady=(0, 8))
         self._field(self.ev_occ_frame, "Move to date", self.ev_occ_date, submit=lambda: self._occurrence("apply"))
         row = self._pair(self.ev_occ_frame)
         self._field(row, "Starts", self.ev_occ_start, side="first", submit=lambda: self._occurrence("apply"))
         self._field(row, "Ends", self.ev_occ_end, side="last", submit=lambda: self._occurrence("apply"))
-        self._message(self.ev_occ_frame, self.ev_occ_msg, ERROR)
-        occ_btns = tk.Frame(self.ev_occ_frame, bg=PANEL)
+        self._message(self.ev_occ_frame, self.ev_occ_msg, pal["ERROR"])
+        occ_btns = tk.Frame(self.ev_occ_frame, bg=pal["PANEL"])
         occ_btns.pack(fill="x")
-        ttk.Button(occ_btns, text="Change this day", command=lambda: self._occurrence("apply")).pack(side="left")
+        ttk.Button(occ_btns, text="Update this day", command=lambda: self._occurrence("apply")).pack(side="left")
         ttk.Button(occ_btns, text="Cancel this day", style="Danger.TButton",
                    command=lambda: self._occurrence("cancel")).pack(side="left", padx=6)
         for var in (self.ev_warn, self.ev_error):
@@ -820,29 +897,29 @@ class UnifiedCalendarGUI:
         for var in self.ev_days.values():
             var.trace_add("write", lambda *_: self._update_hint())
 
-        # fill timetable slots (a dragged range over a timetable)
+        # fill timetable slots
         p = self.panels["fill"]
         self.fl_summary, self.fl_error = tk.StringVar(), tk.StringVar()
         self.fl_name, self.fl_priority = tk.StringVar(), tk.StringVar(value="")
         self.fl_reuse_var, self.fl_group_var = tk.StringVar(), tk.StringVar(value="No group")
         self._fill_group_choice: dict[str, str] = {"No group": ""}
-        tk.Label(p, text="Fill timetable slots", font=self.f_head, bg=PANEL, fg=INK, anchor="w").pack(fill="x")
-        tk.Label(p, textvariable=self.fl_summary, font=self.f_small, bg=PANEL, fg=INK_SOFT, anchor="w",
+        tk.Label(p, text="Fill timetable slots", font=self.f_head, bg=pal["PANEL"], fg=pal["INK"], anchor="w").pack(fill="x")
+        tk.Label(p, textvariable=self.fl_summary, font=self.f_small, bg=pal["PANEL"], fg=pal["INK_SOFT"], anchor="w",
                  wraplength=wrap, justify="left").pack(fill="x", pady=(2, 12))
-        self.fl_reuse = self._field(p, "Reuse an activity you already have", self.fl_reuse_var, values=["–"])
+        self.fl_reuse = self._field(p, "Reuse an existing activity", self.fl_reuse_var, values=["–"])
         self.fl_reuse.bind("<<ComboboxSelected>>", lambda _e: self._reuse_fill())
         self.fl_name_entry = self._field(p, "Subject", self.fl_name, submit=lambda: self._save_fill())
-        self._label(p, "Priority").pack(anchor="w")
-        colors = dict(PRIORITY)
-        colors[""] = (WHITE, INK_SOFT)
-        Chips(p, [("", "Default")] + PRIORITY_LABELS, self.fl_priority, self.f_small, colors).pack(anchor="w", pady=(3, 14))
+        self._label(p, "Color / Priority").pack(anchor="w")
+        c2 = Chips(p, [("", "Default")] + PRIORITY_LABELS, self.fl_priority, self.f_small, use_default=True)
+        c2.pack(anchor="w", pady=(3, 14))
+        self._chip_widgets.append(c2)
         self.fl_group = self._field(p, "Group (optional)", self.fl_group_var, values=["No group"])
-        self._message(p, self.fl_error, ERROR)
-        btns = tk.Frame(p, bg=PANEL)
+        self._message(p, self.fl_error, pal["ERROR"])
+        btns = tk.Frame(p, bg=pal["PANEL"])
         btns.pack(fill="x")
         ttk.Button(btns, text="Fill slots", style="Accent.TButton", command=self._save_fill).pack(side="left")
-        ttk.Button(btns, text="Close", style="Quiet.TButton", command=self._close_panel).pack(side="right")
-        ttk.Button(p, text="Make it an event instead", style="Quiet.TButton", command=self._fill_to_event).pack(
+        ttk.Button(btns, text="Cancel", style="Quiet.TButton", command=self._close_panel).pack(side="right")
+        ttk.Button(p, text="Create standalone event instead", style="Quiet.TButton", command=self._fill_to_event).pack(
             anchor="w", pady=(10, 0))
 
         # timetable slot
@@ -851,22 +928,22 @@ class UnifiedCalendarGUI:
         self.sl_name, self.sl_start, self.sl_end = tk.StringVar(), tk.StringVar(), tk.StringVar()
         self.sl_priority = tk.StringVar(value="")
         self.sl_warn, self.sl_error = tk.StringVar(), tk.StringVar()
-        tk.Label(p, textvariable=self.sl_title, font=self.f_head, bg=PANEL, fg=INK, anchor="w",
+        tk.Label(p, textvariable=self.sl_title, font=self.f_head, bg=pal["PANEL"], fg=pal["INK"], anchor="w",
                  wraplength=wrap, justify="left").pack(fill="x")
-        tk.Label(p, textvariable=self.sl_sub, font=self.f_small, bg=PANEL, fg=INK_SOFT, anchor="w").pack(fill="x", pady=(0, 12))
+        tk.Label(p, textvariable=self.sl_sub, font=self.f_small, bg=pal["PANEL"], fg=pal["INK_SOFT"], anchor="w").pack(fill="x", pady=(0, 12))
         self.sl_name_entry = self._field(p, "Subject", self.sl_name, submit=lambda: self._save_slot())
         row = self._pair(p)
         self._field(row, "Starts", self.sl_start, side="first", submit=lambda: self._save_slot())
         self._field(row, "Ends", self.sl_end, side="last", submit=lambda: self._save_slot())
-        self._label(p, "Priority").pack(anchor="w")
-        colors = dict(PRIORITY)
-        colors[""] = (WHITE, INK_SOFT)
-        Chips(p, [("", "Default")] + PRIORITY_LABELS, self.sl_priority, self.f_small, colors).pack(anchor="w", pady=(3, 14))
+        self._label(p, "Color / Priority").pack(anchor="w")
+        c3 = Chips(p, [("", "Default")] + PRIORITY_LABELS, self.sl_priority, self.f_small, use_default=True)
+        c3.pack(anchor="w", pady=(3, 14))
+        self._chip_widgets.append(c3)
 
         self._label(p, "Groups").pack(anchor="w", pady=(0, 3))
-        self.sl_groups_box = tk.Frame(p, bg=PANEL)
+        self.sl_groups_box = tk.Frame(p, bg=pal["PANEL"])
         self.sl_groups_box.pack(fill="x")
-        add_row = tk.Frame(p, bg=PANEL)
+        add_row = tk.Frame(p, bg=pal["PANEL"])
         add_row.pack(fill="x", pady=(4, 10))
         self.sl_group_var = tk.StringVar()
         self.sl_group_combo = ttk.Combobox(add_row, textvariable=self.sl_group_var, state="readonly", font=self.f_small)
@@ -874,24 +951,24 @@ class UnifiedCalendarGUI:
         ttk.Button(add_row, text="Add", style="Quiet.TButton", command=self._slot_add_group).pack(
             side="left", padx=(6, 0))
 
-        self._label(p, "Copy this subject to other days (same slot)").pack(anchor="w")
+        self._label(p, "Copy subject to other days (same slot)").pack(anchor="w")
         self.sl_copy_days = {d: tk.BooleanVar() for d in DAYS}
-        copy_row = tk.Frame(p, bg=PANEL)
+        copy_row = tk.Frame(p, bg=pal["PANEL"])
         copy_row.pack(fill="x", pady=(3, 4))
         for i, d in enumerate(DAYS):
-            ttk.Checkbutton(copy_row, text=DAY_SHORT[i], variable=self.sl_copy_days[d], style="Day.Toolbutton").pack(
+            ttk.Checkbutton(copy_row, text=DAY_SHORT[i][:2], variable=self.sl_copy_days[d], style="Day.Toolbutton").pack(
                 side="left", padx=(0, 3))
-        ttk.Button(p, text="Copy to those days", style="Quiet.TButton", command=self._copy_slot_to_days).pack(
+        ttk.Button(p, text="Copy to selected days", style="Quiet.TButton", command=self._copy_slot_to_days).pack(
             anchor="w", pady=(0, 10))
-        self._message(p, self.sl_warn, WARN)
-        self._message(p, self.sl_error, ERROR)
-        btns = tk.Frame(p, bg=PANEL)
+        self._message(p, self.sl_warn, pal["WARN"])
+        self._message(p, self.sl_error, pal["ERROR"])
+        btns = tk.Frame(p, bg=pal["PANEL"])
         btns.pack(fill="x")
         ttk.Button(btns, text="Save slot", style="Accent.TButton", command=self._save_slot).pack(side="left")
-        self.sl_clear = ttk.Button(btns, text="Clear subject", command=self._clear_slot)
+        self.sl_clear = ttk.Button(btns, text="Clear", command=self._clear_slot)
         self.sl_clear.pack(side="left", padx=6)
-        ttk.Button(btns, text="Close", style="Quiet.TButton", command=self._close_panel).pack(side="right")
-        ttk.Button(p, text="Edit this timetable", style="Quiet.TButton", command=self._open_timetable_from_slot).pack(
+        ttk.Button(btns, text="Cancel", style="Quiet.TButton", command=self._close_panel).pack(side="right")
+        ttk.Button(p, text="Edit timetable rules", style="Quiet.TButton", command=self._open_timetable_from_slot).pack(
             anchor="w", pady=(10, 0))
 
         # timetable rules
@@ -902,65 +979,66 @@ class UnifiedCalendarGUI:
         self.tt_start, self.tt_end, self.tt_period = tk.StringVar(), tk.StringVar(), tk.StringVar()
         self.tt_days = {d: tk.BooleanVar() for d in DAYS}
         self.tt_warn, self.tt_error = tk.StringVar(), tk.StringVar()
-        tk.Label(p, textvariable=self.tt_title, font=self.f_head, bg=PANEL, fg=INK, anchor="w").pack(fill="x", pady=(0, 10))
+        tk.Label(p, textvariable=self.tt_title, font=self.f_head, bg=pal["PANEL"], fg=pal["INK"], anchor="w").pack(fill="x", pady=(0, 10))
         self.tt_name_entry = self._field(p, "Name", self.tt_name, submit=lambda: self._save_timetable())
         self._field(p, "ID", self.tt_id_var, submit=lambda: self._save_timetable())
         self._field(p, "Description", self.tt_desc, submit=lambda: self._save_timetable())
         self._field(p, "Place tag", self.tt_place, submit=lambda: self._save_timetable())
         self._label(p, "Active days").pack(anchor="w")
-        days = tk.Frame(p, bg=PANEL)
+        days = tk.Frame(p, bg=pal["PANEL"])
         days.pack(fill="x", pady=(3, 10))
         for i, d in enumerate(DAYS):
-            ttk.Checkbutton(days, text=DAY_SHORT[i], variable=self.tt_days[d], style="Day.Toolbutton").pack(
+            ttk.Checkbutton(days, text=DAY_SHORT[i][:2], variable=self.tt_days[d], style="Day.Toolbutton").pack(
                 side="left", padx=(0, 3))
         row = self._pair(p)
         self._field(row, "Day starts", self.tt_start, side="first", submit=lambda: self._save_timetable())
         self._field(row, "Day ends", self.tt_end, side="last", submit=lambda: self._save_timetable())
         self._field(p, "Slot length (minutes)", self.tt_period, submit=lambda: self._save_timetable())
-        head = tk.Frame(p, bg=PANEL)
+        head = tk.Frame(p, bg=pal["PANEL"])
         head.pack(fill="x", pady=(4, 4))
-        tk.Label(head, text="Breaks", font=self.f_bold, bg=PANEL, fg=INK).pack(side="left")
-        ttk.Button(head, text="Add break", style="Quiet.TButton", command=lambda: self._add_break_row()).pack(side="right")
-        self.tt_breaks_box = tk.Frame(p, bg=PANEL)
+        tk.Label(head, text="Breaks", font=self.f_bold, bg=pal["PANEL"], fg=pal["INK"]).pack(side="left")
+        ttk.Button(head, text="+ Add break", style="Quiet.TButton", command=lambda: self._add_break_row()).pack(side="right")
+        self.tt_breaks_box = tk.Frame(p, bg=pal["PANEL"])
         self.tt_breaks_box.pack(fill="x")
-        self._message(p, self.tt_warn, WARN)
-        self._message(p, self.tt_error, ERROR)
-        btns = tk.Frame(p, bg=PANEL)
+        self._message(p, self.tt_warn, pal["WARN"])
+        self._message(p, self.tt_error, pal["ERROR"])
+        btns = tk.Frame(p, bg=pal["PANEL"])
         btns.pack(fill="x")
-        ttk.Button(btns, text="Save timetable", style="Accent.TButton", command=self._save_timetable).pack(side="left")
+        ttk.Button(btns, text="Save", style="Accent.TButton", command=self._save_timetable).pack(side="left")
         ttk.Button(btns, text="Delete", style="Danger.TButton", command=self._delete_timetable).pack(side="left", padx=6)
-        ttk.Button(btns, text="Close", style="Quiet.TButton", command=self._close_panel).pack(side="right")
+        ttk.Button(btns, text="Cancel", style="Quiet.TButton", command=self._close_panel).pack(side="right")
 
         # group
         p = self.panels["group"]
         self.gp_name, self.gp_id_var, self.gp_desc = tk.StringVar(), tk.StringVar(), tk.StringVar()
         self.gp_error = tk.StringVar()
-        tk.Label(p, text="Group", font=self.f_head, bg=PANEL, fg=INK, anchor="w").pack(fill="x", pady=(0, 4))
-        tk.Label(p, text="Groups only label timetable slots. They never change how anything is scheduled.",
-                 font=self.f_small, bg=PANEL, fg=INK_SOFT, anchor="w", wraplength=wrap, justify="left").pack(
+        tk.Label(p, text="Group", font=self.f_head, bg=pal["PANEL"], fg=pal["INK"], anchor="w").pack(fill="x", pady=(0, 4))
+        tk.Label(p, text="Groups label related timetable slots without altering scheduling rules.",
+                 font=self.f_small, bg=pal["PANEL"], fg=pal["INK_SOFT"], anchor="w", wraplength=wrap, justify="left").pack(
             fill="x", pady=(0, 10))
         self.gp_name_entry = self._field(p, "Name", self.gp_name, submit=lambda: self._save_group())
         self._field(p, "ID", self.gp_id_var, submit=lambda: self._save_group())
         self._field(p, "Description", self.gp_desc, submit=lambda: self._save_group())
         self.gp_members_lbl = self._label(p, "Members")
         self.gp_members_lbl.pack(anchor="w")
-        box = tk.Frame(p, bg=PANEL)
+        box = tk.Frame(p, bg=pal["PANEL"])
         box.pack(fill="x", pady=(2, 4))
         self.gp_members = tk.Listbox(box, height=7, exportselection=False, font=self.f_small, activestyle="dotbox",
-                                     bg=WHITE, fg=INK, relief="flat", highlightthickness=1,
-                                     highlightbackground=CONTROL_EDGE, highlightcolor=INK,
-                                     selectbackground=INK, selectforeground=WHITE)
+                                     bg=pal["WHITE"], fg=pal["INK"], relief="flat", highlightthickness=1,
+                                     highlightbackground=pal["CONTROL_EDGE"], highlightcolor=pal["ACCENT"],
+                                     selectbackground=pal["ACCENT"],
+                                     selectforeground="#202124" if DARK_MODE else "#FFFFFF")
         self.gp_members.pack(side="left", fill="x", expand=True)
         self.gp_members.bind("<Double-Button-1>", lambda _e: self._jump_to_member())
         self.gp_members.bind("<Return>", lambda _e: self._jump_to_member())
-        tk.Label(p, text="Double-click or press Enter on a member to show it on the grid.", font=self.f_small,
-                 bg=PANEL, fg=INK_FAINT, anchor="w", wraplength=wrap, justify="left").pack(fill="x", pady=(0, 10))
-        self._message(p, self.gp_error, ERROR)
-        btns = tk.Frame(p, bg=PANEL)
+        tk.Label(p, text="Double-click or press Enter on a member to highlight it on the grid.", font=self.f_small,
+                 bg=pal["PANEL"], fg=pal["INK_FAINT"], anchor="w", wraplength=wrap, justify="left").pack(fill="x", pady=(0, 10))
+        self._message(p, self.gp_error, pal["ERROR"])
+        btns = tk.Frame(p, bg=pal["PANEL"])
         btns.pack(fill="x")
-        ttk.Button(btns, text="Save group", style="Accent.TButton", command=self._save_group).pack(side="left")
+        ttk.Button(btns, text="Save", style="Accent.TButton", command=self._save_group).pack(side="left")
         ttk.Button(btns, text="Delete", style="Danger.TButton", command=self._delete_group).pack(side="left", padx=6)
-        ttk.Button(btns, text="Close", style="Quiet.TButton", command=self._close_panel).pack(side="right")
+        ttk.Button(btns, text="Cancel", style="Quiet.TButton", command=self._close_panel).pack(side="right")
 
         self._show_panel("empty")
 
@@ -1008,14 +1086,14 @@ class UnifiedCalendarGUI:
         text = {
             "Once": (f"One event on each of {(draft[1] - draft[0]).days + 1} days, {DAY_SHORT[draft[0].weekday()]} to "
                      f"{DAY_SHORT[draft[1].weekday()]}." if multi
-                     else f"Only on {DAY_LONG[day.weekday()]} {day.day} {month_calendar.month_abbr[day.month]}."),
+                     else f"Only on {DAY_LONG[day.weekday()]}, {day.day} {month_calendar.month_abbr[day.month]}."),
             "Every week": ("Every " + (", ".join(picked[:-1]) + " and " + picked[-1] if len(picked) > 1 else picked[0]) + "." if picked else "Pick at least one day."),
             "Every day": "Every day.",
         }.get(repeat, "")
         if repeat != "Once" and not self.edit_rule_id:
             text += f" Starting {day.day} {month_calendar.month_abbr[day.month]}."
             if self.ev_fill_btn.winfo_ismapped():
-                text += " For a school-style repeating slot, fill the timetable instead of saving a separate weekly event."
+                text += " For a recurring class slot, fill the timetable instead."
         self.ev_hint.set(text)
 
     # ── keys ───────────────────────────────────────────────────────────────
@@ -1042,7 +1120,6 @@ class UnifiedCalendarGUI:
 
     # ── data ───────────────────────────────────────────────────────────────
     def _read_config(self) -> tuple[dict[str, Any], bool]:
-        """Load the timetable/group file; a version-1 file is upgraded in memory."""
         if not self.config_path.exists():
             return empty_config(), False
         config = load_config(self.config_path)
@@ -1058,11 +1135,6 @@ class UnifiedCalendarGUI:
 
     @staticmethod
     def _reconcile(state: CalendarState, config: dict[str, Any]) -> CalendarState:
-        """The calendar's generated timetable rules, rebuilt from the configuration.
-
-        Leaves the calendar alone when the configuration has no timetables, so a
-        missing or empty configuration file can never hide existing entries.
-        """
         if not config["timetables"]:
             return state
         candidate = state.copy()
@@ -1080,13 +1152,13 @@ class UnifiedCalendarGUI:
         stale = reconciled.to_dict() != state.to_dict()
         self.state, self.config = reconciled, config
         self._undo.clear()
-        self.root.title(f"cal — {self.calendar_path.name}")
+        self.root.title(f"Calendar — {self.calendar_path.name}")
         self.files_var.set(f"{self.calendar_path.name}  ·  {self.config_path.name}")
         message = f"Loaded {self.calendar_path.name} and {self.config_path.name}"
         if upgraded:
-            message += f"  ·  upgraded from version 1 (original kept as {self.config_path.stem}.v1-backup{self.config_path.suffix})"
+            message += f"  ·  upgraded from v1 (backup: {self.config_path.stem}.v1-backup{self.config_path.suffix})"
         elif stale:
-            message += "  ·  timetable entries refreshed from the rules; saved on your next change"
+            message += "  ·  timetable entries refreshed; saved on your next change"
         self.status_var.set(message)
         self._close_panel()
 
@@ -1114,21 +1186,22 @@ class UnifiedCalendarGUI:
         except Exception as exc:
             messagebox.showerror("Export failed", str(exc))
             return
-        self.status_var.set(f"Exported {count} timetable rules into {Path(name).name}. Its other entries were kept.")
+        self.status_var.set(f"Exported {count} timetable rules into {Path(name).name}.")
 
     def _text_window(self, title: str, intro: str, text: str):
-        """A read-only, copyable text window."""
+        pal = _get_palette()
         win = tk.Toplevel(self.root)
         win.title(title)
         win.geometry(f"{self.S(820)}x{self.S(520)}")
-        win.configure(bg=PANEL)
+        win.configure(bg=pal["PANEL"])
         win.transient(self.root)
-        tk.Label(win, text=intro, font=self.f_small, bg=PANEL, fg=INK_SOFT, anchor="w", justify="left",
+        tk.Label(win, text=intro, font=self.f_small, bg=pal["PANEL"], fg=pal["INK_SOFT"], anchor="w", justify="left",
                  wraplength=self.S(780)).pack(fill="x", padx=self.S(14), pady=(self.S(12), 6))
-        frame = tk.Frame(win, bg=PANEL)
+        frame = tk.Frame(win, bg=pal["PANEL"])
         frame.pack(fill="both", expand=True, padx=self.S(14))
-        box = tk.Text(frame, wrap="none", font=tkfont.nametofont("TkFixedFont"), bg=WHITE, fg=INK, relief="flat",
-                      highlightthickness=1, highlightbackground=CONTROL_EDGE, highlightcolor=INK, padx=8, pady=6)
+        box = tk.Text(frame, wrap="none", font=tkfont.nametofont("TkFixedFont"), bg=pal["WHITE"], fg=pal["INK"],
+                      relief="flat", highlightthickness=1, highlightbackground=pal["CONTROL_EDGE"],
+                      highlightcolor=pal["ACCENT"], padx=8, pady=6)
         bar = ttk.Scrollbar(frame, orient="vertical", command=box.yview)
         box.configure(yscrollcommand=bar.set)
         bar.pack(side="right", fill="y")
@@ -1148,7 +1221,7 @@ class UnifiedCalendarGUI:
                 Path(name).write_text(text, encoding="utf-8")
                 self.status_var.set(f"Saved {Path(name).name}.")
 
-        row = tk.Frame(win, bg=PANEL)
+        row = tk.Frame(win, bg=pal["PANEL"])
         row.pack(fill="x", padx=self.S(14), pady=self.S(10))
         ttk.Button(row, text="Copy all", style="Accent.TButton", command=copy_all).pack(side="left")
         ttk.Button(row, text="Save as…", command=save_as).pack(side="left", padx=6)
@@ -1158,15 +1231,14 @@ class UnifiedCalendarGUI:
         return win
 
     def _show_commands(self):
-        """The calendar written back out as the commands that would rebuild it."""
         try:
             script = export_commands(self.calendar_path)
         except Exception as exc:
             messagebox.showerror("Calendar as commands", f"Couldn’t read {self.calendar_path.name}:\n{exc}")
             return
         self._text_window("Calendar as commands",
-                          "Run these to rebuild the calendar. Timetable slots are not commands; they live in the "
-                          "timetable file.", script)
+                          "Run these to rebuild the calendar. Timetable slots live in the timetable configuration file.",
+                          script)
 
     # ── command bar ────────────────────────────────────────────────────────
     def _show_command_help(self):
@@ -1202,7 +1274,7 @@ class UnifiedCalendarGUI:
                 self.status_var.set(f"That command was valid but couldn’t be saved: {exc}")
                 return
             note = ""
-            try:  # the same change log the command line writes, so a later review sees these too
+            try:
                 log_change(result.action, activities=[result.activity_id], details=f"gui command: {text}",
                            log_path=self.calendar_path.with_name("cal_changes.jsonl"))
             except OSError:
@@ -1227,21 +1299,23 @@ class UnifiedCalendarGUI:
 
     # ── conflicts ──────────────────────────────────────────────────────────
     def _show_conflicts(self):
+        pal = _get_palette()
         found = self._conflicts
         win = tk.Toplevel(self.root)
         win.title("Conflicts")
         win.geometry(f"{self.S(640)}x{self.S(380)}")
-        win.configure(bg=PANEL)
+        win.configure(bg=pal["PANEL"])
         win.transient(self.root)
         scope = "this month" if self.view.get() == "Month" else "this week"
         tk.Label(win, text=(f"{len(found)} overlap{'s' if len(found) != 1 else ''} {scope}. Double-click one to show it."
                             if found else f"No conflicts {scope}."),
-                 font=self.f_ui, bg=PANEL, fg=INK, anchor="w").pack(fill="x", padx=self.S(14), pady=(self.S(12), 6))
-        frame = tk.Frame(win, bg=PANEL)
+                 font=self.f_ui, bg=pal["PANEL"], fg=pal["INK"], anchor="w").pack(fill="x", padx=self.S(14), pady=(self.S(12), 6))
+        frame = tk.Frame(win, bg=pal["PANEL"])
         frame.pack(fill="both", expand=True, padx=self.S(14))
-        box = tk.Listbox(frame, font=self.f_ui, bg=WHITE, fg=INK, relief="flat", highlightthickness=1,
-                         highlightbackground=CONTROL_EDGE, highlightcolor=INK, selectbackground=INK,
-                         selectforeground=WHITE, activestyle="dotbox")
+        box = tk.Listbox(frame, font=self.f_ui, bg=pal["WHITE"], fg=pal["INK"], relief="flat", highlightthickness=1,
+                         highlightbackground=pal["CONTROL_EDGE"], highlightcolor=pal["ACCENT"],
+                         selectbackground=pal["ACCENT"],
+                         selectforeground="#202124" if DARK_MODE else "#FFFFFF", activestyle="dotbox")
         bar = ttk.Scrollbar(frame, orient="vertical", command=box.yview)
         box.configure(yscrollcommand=bar.set)
         bar.pack(side="right", fill="y")
@@ -1258,7 +1332,7 @@ class UnifiedCalendarGUI:
 
         box.bind("<Double-Button-1>", jump)
         box.bind("<Return>", jump)
-        row = tk.Frame(win, bg=PANEL)
+        row = tk.Frame(win, bg=pal["PANEL"])
         row.pack(fill="x", padx=self.S(14), pady=self.S(10))
         ttk.Button(row, text="Show on grid", style="Accent.TButton", command=jump).pack(side="left")
         ttk.Button(row, text="Close", style="Quiet.TButton", command=win.destroy).pack(side="right")
@@ -1267,18 +1341,17 @@ class UnifiedCalendarGUI:
         if found:
             box.selection_set(0)
 
-    # ── saving: validate, write both files in one transaction, then swap ───
+    # ── saving ─────────────────────────────────────────────────────────────
     def _workspace(self) -> Path:
         import os
 
         paths = [self.calendar_path.resolve().parent, self.config_path.resolve().parent]
         try:
             return Path(os.path.commonpath([str(p) for p in paths]))
-        except ValueError:  # different drives
+        except ValueError:
             return paths[1]
 
     def _write(self, config: dict[str, Any] | None, state: CalendarState | None, what: str) -> None:
-        """Write the given files atomically: all of them, or none."""
         store = CoordinatedStore(self._workspace())
         store.begin(description=what)
         try:
@@ -1297,12 +1370,6 @@ class UnifiedCalendarGUI:
             raise
 
     def _commit(self, mutate: Callable[[dict, CalendarState], Any], what: str, *, timetables: bool = True) -> Any:
-        """Apply ``mutate`` to copies, validate, save, and only then adopt the result.
-
-        Nothing in memory or on disk changes unless the whole edit is valid and
-        written. ``timetables=True`` also rebuilds the calendar's generated
-        timetable rules from the configuration and saves both files together.
-        """
         config, state = copy.deepcopy(self.config), self.state.copy()
         result = mutate(config, state)
         if timetables:
@@ -1317,7 +1384,7 @@ class UnifiedCalendarGUI:
         return result
 
     def _saved(self, what: str):
-        self.status_var.set(f"{what}  ·  saved {datetime.now():%H:%M}  ·  Ctrl+Z to undo")
+        self.status_var.set(f"{what}  ·  Saved {datetime.now():%H:%M}  ·  Ctrl+Z to undo")
 
     def _undo_last(self):
         if not self._undo:
@@ -1332,7 +1399,7 @@ class UnifiedCalendarGUI:
         self._undo.pop()
         self.state, self.config = state, config
         self._close_panel()
-        self.status_var.set(f"Undone  ·  saved {datetime.now():%H:%M}")
+        self.status_var.set(f"Undone  ·  Saved {datetime.now():%H:%M}")
 
     # ── navigation ─────────────────────────────────────────────────────────
     def _range(self) -> tuple[date, date]:
@@ -1371,10 +1438,10 @@ class UnifiedCalendarGUI:
         if self.view.get() == "Month":
             return f"{month_calendar.month_name[start.month]} {start.year}"
         if start.year != end.year:
-            return f"{start.day} {abbr[start.month]} {start.year} – {end.day} {abbr[end.month]} {end.year}"
+            return f"{abbr[start.month]} {start.year} – {abbr[end.month]} {end.year}"
         if start.month != end.month:
-            return f"{start.day} {abbr[start.month]} – {end.day} {abbr[end.month]} {end.year}"
-        return f"{start.day} – {end.day} {abbr[end.month]} {end.year}"
+            return f"{abbr[start.month]} – {abbr[end.month]} {end.year}"
+        return f"{month_calendar.month_name[end.month]} {end.year}"
 
     # ── lookups ────────────────────────────────────────────────────────────
     def _group(self, group_id: str, config: dict | None = None) -> dict | None:
@@ -1388,7 +1455,6 @@ class UnifiedCalendarGUI:
         return group["name"] if group else group_id
 
     def _parse_generated(self, rule_id: str, config: dict | None = None, weekday: str | None = None):
-        """Map a generated rule id back to (timetable, slot, break) in the configuration."""
         return lookup_generated_block(rule_id, config or self.config, weekday)
 
     # ── block collection ───────────────────────────────────────────────────
@@ -1403,7 +1469,7 @@ class UnifiedCalendarGUI:
             if parsed:
                 tt, act, brk = parsed
                 if brk is not None:
-                    continue  # breaks are drawn from the timetable layout below
+                    continue
                 if act is not None:
                     blocks.append(Block("slot", item.start, item.end, act["name"],
                                         act.get("priority") or rule.priority.value, rule, tt, act,
@@ -1436,7 +1502,6 @@ class UnifiedCalendarGUI:
         return blocks
 
     def _overlap_note(self, day: date, s: int, e: int, ignore_rule_id: str | None) -> str:
-        """Plain-language overlaps for one occurrence. Overlaps are allowed, so this only informs."""
         names = []
         for b in self._collect(day, day):
             if b.kind not in ("custom", "slot") or b.start.date() != day:
@@ -1479,14 +1544,13 @@ class UnifiedCalendarGUI:
         self._draw_mini()
 
     def _repaint(self):
-        """Redraw the grid from the blocks already collected (cheap enough to run while dragging)."""
         self.hits = []
         self.handle = None
         if self.view.get() == "Month":
             self.head.configure(height=self.S(34))
             self._draw_month()
         else:
-            self.head.configure(height=self.S(66))
+            self.head.configure(height=self.S(74))
             self._draw_week()
 
     def _fit(self, text: str, font: tkfont.Font, width: int) -> str:
@@ -1521,12 +1585,13 @@ class UnifiedCalendarGUI:
         return out
 
     def _draw_week(self):
+        pal = _get_palette()
         S = self.S
         c, h = self.body, self.head
         c.delete("all")
         h.delete("all")
         width = self._canvas_width(c)
-        gutter = S(58)
+        gutter = S(60)
         colw = (width - gutter) / 7
         start, _ = self._range()
         today = date.today()
@@ -1536,7 +1601,7 @@ class UnifiedCalendarGUI:
         hi = max([22] + [(b.end_min + 59) // 60 for b in self.blocks])
         self.hour_range = (max(0, lo), min(24, hi))
         hour_h = S(52)
-        top_pad = S(10)
+        top_pad = S(12)
         total = (self.hour_range[1] - self.hour_range[0]) * hour_h
 
         def y_of(minute: float) -> float:
@@ -1544,41 +1609,39 @@ class UnifiedCalendarGUI:
 
         c.configure(scrollregion=(0, 0, width, total + top_pad * 2))
 
-        # day tint + separators
+        # Day columns & vertical rules
         for i, d in enumerate(dates):
             x0 = gutter + i * colw
             if d == today:
-                c.create_rectangle(x0, 0, x0 + colw, total + top_pad * 2, fill=TODAY_TINT, outline="")
-            if i:
-                c.create_line(x0, 0, x0, total + top_pad * 2, fill=RULE)
-        # hour rules
+                c.create_rectangle(x0, 0, x0 + colw, total + top_pad * 2, fill=pal["TODAY_TINT"], outline="")
+            c.create_line(x0, 0, x0, total + top_pad * 2, fill=pal["RULE"])
+
+        # Horizontal hour lines (Google Calendar clean hairline style)
         for hour in range(self.hour_range[0], self.hour_range[1] + 1):
             y = y_of(hour * 60)
-            c.create_line(gutter, y, width, y, fill=RULE_STRONG if hour % 6 == 0 else RULE)
+            c.create_line(gutter, y, width, y, fill=pal["RULE"])
             if hour < self.hour_range[1]:
-                c.create_line(gutter, y + hour_h / 2, width, y + hour_h / 2, fill=RULE, dash=(1, 4))
-            c.create_text(gutter - S(10), y, text=f"{hour:02d}:00", anchor="e", font=self.f_hour, fill=INK_FAINT)
-        # the margin
-        c.create_line(gutter, 0, gutter, total + top_pad * 2, fill=MARGIN, width=2)
+                c.create_line(gutter, y + hour_h / 2, width, y + hour_h / 2, fill=pal["RULE"], dash=(1, 4))
+            c.create_text(gutter - S(10), y, text=f"{hour:02d}:00", anchor="e", font=self.f_hour, fill=pal["INK_FAINT"])
 
-        # header
-        h.create_line(gutter, 0, gutter, S(66), fill=MARGIN, width=2)
+        # Google Calendar Centered Day Header with Blue Circle for Today
         for i, d in enumerate(dates):
             x0 = gutter + i * colw
-            h.create_text(x0 + S(12), S(10), text=DAY_SHORT[i], anchor="nw", font=self.f_small,
-                          fill=INK if d == today else INK_SOFT)
-            size = S(30)
+            cx = x0 + colw / 2
+            h.create_text(cx, S(16), text=DAY_SHORT[i], anchor="center", font=self.f_hour,
+                          fill=pal["ACCENT"] if d == today else pal["INK_SOFT"])
+            r = S(18)
+            cy = S(46)
             if d == today:
-                h.create_oval(x0 + S(8), S(26), x0 + S(8) + size, S(26) + size, fill=INK, outline="")
-            h.create_text(x0 + S(8) + size / 2, S(26) + size / 2, text=str(d.day), font=self.f_num,
-                          fill=WHITE if d == today else INK)
-            if i:
-                h.create_line(x0, S(8), x0, S(66), fill=RULE)
+                h.create_oval(cx - r, cy - r, cx + r, cy + r, fill=pal["ACCENT"], outline="")
+            h.create_text(cx, cy, text=str(d.day), font=self.f_num,
+                          fill=("#202124" if DARK_MODE else "#FFFFFF") if d == today else pal["INK"])
+            h.create_line(x0, S(54), x0, S(74), fill=pal["RULE"])
 
         if self.show_free_time.get():
             self._draw_free_time(c, dates, gutter, colw, y_of)
 
-        # blocks
+        # Blocks
         by_day: dict[date, list[Block]] = {d: [] for d in dates}
         for b in self.blocks:
             if b.start.date() in by_day:
@@ -1594,38 +1657,40 @@ class UnifiedCalendarGUI:
                 inner = colw - 2 * pad
                 bx0 = x0 + pad + inner * lane / count
                 bx1 = x0 + pad + inner * (lane + 1) / count - (S(2) if count > 1 else 0)
-                self._draw_block(c, b, bx0, y_of(b.start_min), bx1, max(y_of(b.end_min), y_of(b.start_min) + S(18)))
+                self._draw_block(c, b, bx0, y_of(b.start_min), bx1, max(y_of(b.end_min), y_of(b.start_min) + S(20)))
 
-        # the selection being dragged (like selecting cells in a spreadsheet)
+        # Dragged time selection
         if self.draft:
             first, last, a, z = self.draft
             if first in by_day and last in by_day:
                 i0, i1 = dates.index(first), dates.index(last)
                 x0, x1 = gutter + i0 * colw, gutter + (i1 + 1) * colw
-                c.create_rectangle(x0 + pad, y_of(a), x1 - pad, y_of(z), fill="#DDE6F6", stipple="gray50",
-                                   outline=INK, dash=(4, 3), width=1)
+                c.create_rectangle(x0 + pad, y_of(a), x1 - pad, y_of(z), fill=pal["ACCENT_SOFT"],
+                                   outline=pal["ACCENT"], width=2)
                 label = f"{_clock(a)}–{_clock(z)}"
                 if i1 > i0:
                     label = f"{DAY_SHORT[i0]}–{DAY_SHORT[i1]}  {label}"
-                c.create_text(x0 + S(10), y_of(a) + S(4), anchor="nw", font=self.f_block, fill=INK, text=label)
-        # the fill handle's preview: the slots that will receive a copy
+                c.create_text(x0 + S(10), y_of(a) + S(4), anchor="nw", font=self.f_block, fill=pal["ACCENT"], text=label)
+
+        # Fill handle preview
         if self._fill_preview:
             d0, d1, p0, p1, fill_tt = self._fill_preview
             slots = {e["period"]: e for e in self._layout_slots(fill_tt)}
             if p0 in slots and p1 in slots:
                 c.create_rectangle(gutter + d0 * colw + pad, y_of(slots[p0]["start"]),
                                    gutter + (d1 + 1) * colw - pad, y_of(slots[p1]["end"]),
-                                   outline=INK, width=2, dash=(5, 3))
+                                   outline=pal["ACCENT"], width=2, dash=(5, 3))
 
-        # now
+        # Google Calendar "Now" Indicator (current day column only, red dot + red line)
         if today in by_day:
             now = datetime.now()
             minute = now.hour * 60 + now.minute
             if self.hour_range[0] * 60 <= minute <= self.hour_range[1] * 60:
                 i = dates.index(today)
+                x0 = gutter + i * colw
                 y = y_of(minute)
-                c.create_line(gutter, y, gutter + (i + 1) * colw, y, fill=MARGIN, width=2)
-                c.create_oval(gutter - S(5), y - S(5), gutter + S(5), y + S(5), fill=MARGIN, outline=PAPER, width=2)
+                c.create_line(x0, y, x0 + colw, y, fill=pal["NOW_LINE"], width=2)
+                c.create_oval(x0 - S(5), y - S(5), x0 + S(5), y + S(5), fill=pal["NOW_LINE"], outline="")
         self._first_view_scroll(y_of, total + top_pad * 2)
 
     def _first_view_scroll(self, y_of, total):
@@ -1638,51 +1703,71 @@ class UnifiedCalendarGUI:
             target = max(self.hour_range[0] * 60, now.hour * 60 - 60)
         self.body.yview_moveto(max(0.0, (y_of(target) - self.S(10)) / total))
 
-    def _block_colors(self, b: Block) -> tuple[str, str]:
-        return PRIORITY.get(b.priority, PRIORITY["NORMAL"])
+    def _block_colors(self, b: Block) -> tuple[str, str, str]:
+        pal = _get_palette()
+        return pal["PRIORITY"].get(b.priority, pal["PRIORITY"]["NORMAL"])
 
     def _draw_block(self, c: tk.Canvas, b: Block, x0, y0, x1, y1):
+        pal = _get_palette()
         S = self.S
-        fill, edge = self._block_colors(b)
+        fill, edge, solid_fg = self._block_colors(b)
         selected = self.sel_key == b.key
+
         if b.kind == "break":
-            c.create_rectangle(x0, y0, x1, y1, fill=BREAK_FILL, stipple="gray25", outline="")
+            c.create_rectangle(x0, y0, x1, y1, fill=pal["BREAK_FILL"], outline=pal["RULE"])
             if y1 - y0 > S(16):
-                c.create_text(x0 + S(8), y0 + S(3), anchor="nw", text=self._fit(b.name, self.f_small, int(x1 - x0 - S(12))),
-                              font=self.f_small, fill=INK)
+                c.create_text(x0 + S(8), y0 + S(3), anchor="nw",
+                              text=self._fit(b.name, self.f_small, int(x1 - x0 - S(12))),
+                              font=self.f_small, fill=pal["INK_SOFT"])
         elif b.kind == "ghost":
-            c.create_rectangle(x0, y0, x1, y1, fill=PAPER, outline=INK if selected else CONTROL_EDGE,
+            c.create_rectangle(x0, y0, x1, y1, fill=pal["PAPER"],
+                               outline=pal["ACCENT"] if selected else pal["CONTROL_EDGE"],
                                dash=() if selected else (3, 3), width=2 if selected else 1)
             if y1 - y0 > S(18):
-                c.create_text(x0 + S(8), y0 + S(3), anchor="nw", text=self._fit(f"Slot {b.period}", self.f_small, int(x1 - x0 - S(12))),
-                              font=self.f_small, fill=INK_SOFT)
-        else:
-            body = WHITE if b.kind == "slot" else fill
-            c.create_rectangle(x0, y0, x1, y1, fill=body, outline=INK if selected else (CONTROL_EDGE if b.kind == "slot" else fill),
+                c.create_text(x0 + S(8), y0 + S(3), anchor="nw",
+                              text=self._fit(f"Slot {b.period}", self.f_small, int(x1 - x0 - S(12))),
+                              font=self.f_small, fill=pal["INK_FAINT"])
+        elif b.kind == "slot":
+            # Timetable slots: Crisp Google card with left accent bar
+            c.create_rectangle(x0, y0, x1, y1, fill=pal["WHITE"],
+                               outline=pal["ACCENT"] if selected else pal["RULE"],
                                width=2 if selected else 1)
-            c.create_rectangle(x0, y0, x0 + S(4), y1, fill=edge, outline="")
+            c.create_rectangle(x0, y0, x0 + S(4), y1, fill=fill, outline="")
             room = int(x1 - x0 - S(16))
             c.create_text(x0 + S(10), y0 + S(3), anchor="nw", text=self._fit(b.name, self.f_block, room),
-                          font=self.f_block, fill=INK)
+                          font=self.f_block, fill=pal["INK"])
             if y1 - y0 >= S(38):
-                # priority is also written out, so it never depends on colour alone
-                # (the word comes first so a narrow column cuts the time, not the priority)
                 detail = f"{_clock(b.start_min)}–{_clock(b.end_min)}"
                 if b.priority != "NORMAL":
-                    detail = f"{PRIORITY_LABEL.get(b.priority, b.priority)}  {detail}"
-                c.create_text(x0 + S(10), y0 + S(19), anchor="nw", font=self.f_small, fill=INK_SOFT,
+                    detail = f"{PRIORITY_LABEL.get(b.priority, b.priority)} · {detail}"
+                c.create_text(x0 + S(10), y0 + S(19), anchor="nw", font=self.f_small, fill=pal["INK_SOFT"],
                               text=self._fit(detail, self.f_small, room))
-            if selected and b.kind == "slot" and b.tt is not None:
-                size = S(9)   # drag this corner across days or periods to copy the slot, like a spreadsheet
-                c.create_rectangle(x1 - size - 1, y1 - size - 1, x1 - 1, y1 - 1, fill=INK, outline=WHITE)
+            if selected and b.tt is not None:
+                size = S(9)
+                c.create_rectangle(x1 - size - 1, y1 - size - 1, x1 - 1, y1 - 1, fill=pal["ACCENT"], outline=pal["WHITE"])
                 self.handle = (x1 - size - 3, y1 - size - 3, x1 + 1, y1 + 1, b)
             if y1 - y0 >= S(54) and b.act and b.act.get("group_ids"):
                 names = ", ".join(self._group_name(g) for g in b.act["group_ids"])
-                c.create_text(x0 + S(10), y0 + S(34), anchor="nw", font=self.f_small, fill=INK_SOFT,
+                c.create_text(x0 + S(10), y0 + S(34), anchor="nw", font=self.f_small, fill=pal["INK_SOFT"],
                               text=self._fit(names, self.f_small, room))
+        else:
+            # Custom events: Google Calendar vibrant solid fill with crisp text
+            c.create_rectangle(x0, y0, x1, y1, fill=fill,
+                               outline=pal["INK"] if selected else edge,
+                               width=2 if selected else 1)
+            room = int(x1 - x0 - S(14))
+            c.create_text(x0 + S(8), y0 + S(3), anchor="nw", text=self._fit(b.name, self.f_block, room),
+                          font=self.f_block, fill=solid_fg)
+            if y1 - y0 >= S(38):
+                detail = f"{_clock(b.start_min)}–{_clock(b.end_min)}"
+                if b.priority != "NORMAL":
+                    detail = f"{PRIORITY_LABEL.get(b.priority, b.priority)} · {detail}"
+                c.create_text(x0 + S(8), y0 + S(19), anchor="nw", font=self.f_small, fill=solid_fg,
+                              text=self._fit(detail, self.f_small, room))
         self.hits.append((x0, y0, x1, y1, b))
 
     def _draw_month(self):
+        pal = _get_palette()
         S = self.S
         c, h = self.body, self.head
         c.delete("all")
@@ -1695,10 +1780,10 @@ class UnifiedCalendarGUI:
         rowh = height / len(weeks)
         today = date.today()
         for i, name in enumerate(DAY_SHORT):
-            h.create_text(i * colw + S(12), S(17), text=name, anchor="w", font=self.f_small, fill=INK_SOFT)
+            h.create_text(i * colw + colw / 2, S(17), text=name, anchor="center", font=self.f_hour, fill=pal["INK_SOFT"])
             if i:
-                h.create_line(i * colw, S(6), i * colw, S(34), fill=RULE)
-        h.create_line(0, S(34) - 1, width, S(34) - 1, fill=RULE_STRONG)
+                h.create_line(i * colw, S(6), i * colw, S(34), fill=pal["RULE"])
+        h.create_line(0, S(34) - 1, width, S(34) - 1, fill=pal["RULE"])
 
         by_day: dict[date, list[Block]] = {}
         for b in self.blocks:
@@ -1710,64 +1795,75 @@ class UnifiedCalendarGUI:
                 x0, y0 = i * colw, r * rowh
                 inside = d.month == self.anchor.month
                 if d == today:
-                    c.create_rectangle(x0, y0, x0 + colw, y0 + rowh, fill=TODAY_TINT, outline="")
+                    c.create_rectangle(x0, y0, x0 + colw, y0 + rowh, fill=pal["TODAY_TINT"], outline="")
                 if d == self.anchor:
-                    c.create_rectangle(x0 + 1, y0 + 1, x0 + colw - 1, y0 + rowh - 1, outline=INK, width=2)
-                c.create_line(x0, y0 + rowh, x0 + colw, y0 + rowh, fill=RULE_STRONG)
+                    c.create_rectangle(x0 + 1, y0 + 1, x0 + colw - 1, y0 + rowh - 1, outline=pal["ACCENT"], width=2)
+                c.create_line(x0, y0 + rowh, x0 + colw, y0 + rowh, fill=pal["RULE"])
                 if i:
-                    c.create_line(x0, y0, x0, y0 + rowh, fill=RULE)
+                    c.create_line(x0, y0, x0, y0 + rowh, fill=pal["RULE"])
                 size = S(24)
+                cx = x0 + colw / 2
                 if d == today:
-                    c.create_oval(x0 + S(6), y0 + S(5), x0 + S(6) + size, y0 + S(5) + size, fill=INK, outline="")
-                c.create_text(x0 + S(6) + size / 2, y0 + S(5) + size / 2, text=str(d.day), font=self.f_bold,
-                              fill=WHITE if d == today else (INK if inside else INK_FAINT))
+                    c.create_oval(cx - size / 2, y0 + S(5), cx + size / 2, y0 + S(5) + size, fill=pal["ACCENT"], outline="")
+                c.create_text(cx, y0 + S(5) + size / 2, text=str(d.day), font=self.f_bold,
+                              fill=("#202124" if DARK_MODE else "#FFFFFF") if d == today else (pal["INK"] if inside else pal["INK_FAINT"]))
                 items = sorted(by_day.get(d, []), key=lambda b: b.start)
                 chip_h = S(18)
                 room = int((rowh - S(34)) // chip_h)
                 shown = items if len(items) <= room else items[:max(room - 1, 0)]
                 y = y0 + S(34)
                 for b in shown:
-                    fill, edge = self._block_colors(b)
+                    fill, edge, solid_fg = self._block_colors(b)
                     selected = self.sel_key == b.key
-                    c.create_rectangle(x0 + S(4), y, x0 + colw - S(4), y + chip_h - 2, fill=WHITE if b.kind == "slot" else fill,
-                                       outline=INK if selected else "", width=2 if selected else 1)
-                    c.create_rectangle(x0 + S(4), y, x0 + S(7), y + chip_h - 2, fill=edge, outline="")
-                    label = self._fit(f"{b.start:%H:%M} {b.name}", self.f_small, int(colw - S(22)))
-                    c.create_text(x0 + S(12), y + (chip_h - 2) / 2, text=label, anchor="w", font=self.f_small, fill=INK)
+                    if b.kind == "slot":
+                        c.create_rectangle(x0 + S(4), y, x0 + colw - S(4), y + chip_h - 2, fill=pal["WHITE"],
+                                           outline=pal["ACCENT"] if selected else pal["RULE"], width=2 if selected else 1)
+                        c.create_rectangle(x0 + S(4), y, x0 + S(7), y + chip_h - 2, fill=fill, outline="")
+                        label = self._fit(f"{b.start:%H:%M} {b.name}", self.f_small, int(colw - S(22)))
+                        c.create_text(x0 + S(12), y + (chip_h - 2) / 2, text=label, anchor="w", font=self.f_small, fill=pal["INK"])
+                    else:
+                        c.create_rectangle(x0 + S(4), y, x0 + colw - S(4), y + chip_h - 2, fill=fill,
+                                           outline=pal["INK"] if selected else "", width=2 if selected else 1)
+                        label = self._fit(f"{b.start:%H:%M} {b.name}", self.f_small, int(colw - S(16)))
+                        c.create_text(x0 + S(9), y + (chip_h - 2) / 2, text=label, anchor="w", font=self.f_small, fill=solid_fg)
                     self.hits.append((x0 + S(4), y, x0 + colw - S(4), y + chip_h - 2, b))
                     y += chip_h
                 if len(items) > len(shown):
-                    c.create_text(x0 + S(10), y + S(2), anchor="nw", font=self.f_small, fill=INK_SOFT,
+                    c.create_text(x0 + S(10), y + S(2), anchor="nw", font=self.f_small, fill=pal["INK_SOFT"],
                                   text=f"+{len(items) - len(shown)} more")
                 self.hits.append((x0, y0, x0 + colw, y0 + rowh, d))
         self.body.yview_moveto(0)
         self._scrolled = False
 
     def _draw_mini(self):
+        pal = _get_palette()
         S = self.S
         c = self.mini
         c.delete("all")
+        c.configure(bg=pal["PANEL"])
         self.mini_hits = []
-        cell = S(204) / 7
+        cell = S(216) / 7
         month = self.mini_month
-        c.create_text(0, S(10), anchor="w", text=f"{month_calendar.month_name[month.month]} {month.year}", font=self.f_bold, fill=INK)
-        for label, x, delta in (("‹", S(166), -1), ("›", S(196), 1)):
-            c.create_text(x, S(10), text=label, font=self.f_head, fill=INK_SOFT)
+        c.create_text(S(4), S(10), anchor="w", text=f"{month_calendar.month_name[month.month]} {month.year}",
+                      font=self.f_bold, fill=pal["INK"])
+        for label, x, delta in (("‹", S(178), -1), ("›", S(204), 1)):
+            c.create_text(x, S(10), text=label, font=self.f_head, fill=pal["INK_SOFT"])
             self.mini_hits.append((x - S(11), 0, x + S(11), S(22), ("nav", delta)))
         for i, ch in enumerate("MTWTFSS"):
-            c.create_text(i * cell + cell / 2, S(34), text=ch, font=self.f_hour, fill=INK_FAINT)
-        start, end = self._range()
+            c.create_text(i * cell + cell / 2, S(34), text=ch, font=self.f_hour, fill=pal["INK_FAINT"])
+        start, _ = self._range()
         today = date.today()
         for r, week in enumerate(month_calendar.Calendar(0).monthdatescalendar(month.year, month.month)):
             y = S(52) + r * S(24)
             if self.view.get() == "Week" and week[0] == week_start(start):
-                c.create_rectangle(0, y - S(2), S(204), y + S(22), fill="#DCE5F5", outline="")
+                c.create_rectangle(0, y - S(1), S(216), y + S(21), fill=pal["ACCENT_SOFT"], outline="")
             for i, d in enumerate(week):
                 x = i * cell + cell / 2
                 if d == today:
-                    c.create_oval(x - S(11), y, x + S(11), y + S(22), fill=INK, outline="")
-                c.create_text(x, y + S(11), text=str(d.day), font=self.f_small,
-                              fill=WHITE if d == today else (INK if d.month == month.month else INK_FAINT))
+                    c.create_oval(x - S(10), y, x + S(10), y + S(20), fill=pal["ACCENT"], outline="")
+                c.create_text(x, y + S(10), text=str(d.day), font=self.f_small,
+                              fill=("#202124" if DARK_MODE else "#FFFFFF") if d == today
+                              else (pal["INK"] if d.month == month.month else pal["INK_FAINT"]))
                 self.mini_hits.append((x - cell / 2, y, x + cell / 2, y + S(24), ("day", d)))
 
     def _mini_click(self, event):
@@ -1794,13 +1890,12 @@ class UnifiedCalendarGUI:
         return found
 
     def _grid_point(self, event) -> tuple[int, int] | None:
-        """Day index and snapped minute under the pointer (week view)."""
-        gutter, width = self.S(58), self._canvas_width(self.body)
+        gutter, width = self.S(60), self._canvas_width(self.body)
         x, y = self.body.canvasx(event.x), self.body.canvasy(event.y)
         if x < gutter:
             return None
         day = min(6, int((x - gutter) / ((width - gutter) / 7)))
-        minute = self.hour_range[0] * 60 + (y - self.S(10)) / self.S(52) * 60
+        minute = self.hour_range[0] * 60 + (y - self.S(12)) / self.S(52) * 60
         minute = max(self.hour_range[0] * 60, min(self.hour_range[1] * 60, round(minute / SNAP) * SNAP))
         return day, int(minute)
 
@@ -1813,7 +1908,7 @@ class UnifiedCalendarGUI:
             return
         target = self._hit(event)
         if isinstance(target, Block) and target.kind == "ghost" and self.view.get() == "Week":
-            point = self._grid_point(event)       # an empty timetable cell: click opens it, drag fills a range
+            point = self._grid_point(event)
             if point:
                 self._press, self._press_ghost = point, target
                 return
@@ -1845,7 +1940,7 @@ class UnifiedCalendarGUI:
         a, z = sorted((self._press[1], point[1]))
         z = max(z, a + SNAP)
         if self._press_ghost is not None and self._press_ghost.tt is not None:
-            a, z = self._snap_cells(self._press_ghost.tt, a, z)     # whole timetable cells, like a spreadsheet
+            a, z = self._snap_cells(self._press_ghost.tt, a, z)
         self.draft = (first, last, a, z)
         self._repaint()
 
@@ -1865,7 +1960,7 @@ class UnifiedCalendarGUI:
                 self._close_panel()
         self._press, self._dragged, self._press_ghost = None, False, None
 
-    # ── timetable cells (what a range drag and the fill handle work on) ────
+    # ── timetable cells ────────────────────────────────────────────────────
     def _layout_slots(self, tt: dict[str, Any]) -> list[dict[str, Any]]:
         try:
             return [e for e in slot_layout(tt) if e["kind"] == "slot"]
@@ -1884,7 +1979,6 @@ class UnifiedCalendarGUI:
         return inside or min(slots, key=lambda e: min(abs(minute - e["start"]), abs(minute - e["end"])))
 
     def _cells_in(self, tt: dict[str, Any], first: date, last: date, a: int, z: int) -> list[tuple[str, int]]:
-        """The (day, period) cells of a timetable inside a dragged rectangle."""
         periods = [e["period"] for e in self._layout_slots(tt) if e["start"] < z and e["end"] > a]
         days, day = [], first
         while day <= last:
@@ -1924,7 +2018,7 @@ class UnifiedCalendarGUI:
                          list(block.act.get("group_ids", [])))
 
     def _draw_free_time(self, c: tk.Canvas, dates: list[date], gutter: float, colw: float, y_of):
-        """Shade the gaps between entries, and say how long each is."""
+        pal = _get_palette()
         S = self.S
         resolver = self.state.resolver()
         schedule = resolver.build_actual_schedule(dates[0], dates[-1])
@@ -1940,12 +2034,12 @@ class UnifiedCalendarGUI:
                 if e_min - s_min < 15:
                     continue
                 x0 = gutter + i * colw
-                c.create_rectangle(x0 + S(3), y_of(s_min), x0 + colw - S(3), y_of(e_min), fill=FREE_FILL, outline="")
+                c.create_rectangle(x0 + S(3), y_of(s_min), x0 + colw - S(3), y_of(e_min), fill=pal["FREE_FILL"], outline="")
                 if y_of(e_min) - y_of(s_min) >= S(24):
                     hours, minutes = divmod(int(e_min - s_min), 60)
                     label = "Free " + (f"{hours}h " if hours else "") + (f"{minutes}m" if minutes else "")
                     c.create_text(x0 + S(10), y_of(s_min) + S(4), anchor="nw", text=label.strip(),
-                                  font=self.f_small, fill=INK_SOFT)
+                                  font=self.f_small, fill=pal["INK_SOFT"])
 
     def _on_double(self, event):
         target = self._hit(event)
@@ -1969,7 +2063,6 @@ class UnifiedCalendarGUI:
         return next((b for b in self.blocks if b.key == self.sel_key), None) if self.sel_key else None
 
     def _grid_key(self, step: tuple[str, int]):
-        """Arrow keys on the focused grid. Returns "break" when the key was used."""
         kind, delta = step
         if self.view.get() == "Month":
             self._set_anchor(self.anchor + timedelta(days={("move", -1): -7, ("move", 1): 7, ("hop", -1): -1, ("hop", 1): 1}[step]))
@@ -1980,7 +2073,7 @@ class UnifiedCalendarGUI:
             if kind == "move" and blocks:
                 self._select_block(blocks[0] if delta > 0 else blocks[-1], focus=False)
                 return "break"
-            return None  # ← → with nothing selected change the week
+            return None
         if kind == "move":
             index = next((i for i, b in enumerate(blocks) if b.key == current.key), 0)
             self._select_block(blocks[max(0, min(len(blocks) - 1, index + delta))], focus=False)
@@ -2030,15 +2123,14 @@ class UnifiedCalendarGUI:
             self._reveal(b)
 
     def _reveal(self, b: Block):
-        """Scroll the week grid so a keyboard-selected entry is on screen."""
         if self.view.get() == "Month":
             return
         try:
             total = float(str(self.body.cget("scrollregion")).split()[3])
         except (IndexError, ValueError):
             return
-        top_y = self.S(10) + (b.start_min - self.hour_range[0] * 60) / 60 * self.S(52)
-        bottom_y = self.S(10) + (b.end_min - self.hour_range[0] * 60) / 60 * self.S(52)
+        top_y = self.S(12) + (b.start_min - self.hour_range[0] * 60) / 60 * self.S(52)
+        bottom_y = self.S(12) + (b.end_min - self.hour_range[0] * 60) / 60 * self.S(52)
         view_top = self.body.canvasy(0)
         view_bottom = self.body.canvasy(self.body.winfo_height())
         if total > 0 and (top_y < view_top + self.S(8) or bottom_y > view_bottom - self.S(8)):
@@ -2051,7 +2143,6 @@ class UnifiedCalendarGUI:
         self._open_new_event(day, a, a + 60)
 
     def _known_activities(self) -> dict[str, dict[str, Any]]:
-        """Every activity name already in use (events and timetable slots), for the reuse pickers."""
         known: dict[str, dict[str, Any]] = {}
         for rule in self.state.rules:
             if not is_generated_rule_id(rule.id):
@@ -2156,8 +2247,8 @@ class UnifiedCalendarGUI:
         self.ev_fill_btn.pack_forget()
         self._update_hint()
         if kind != RecurrenceType.NONE:
-            self.ev_hint.set(self.ev_hint.get() + " Changes here apply to every occurrence; to change only this day, use “Just this day” below.")
-            self.ev_occ_title.set(f"Just {DAY_SHORT[b.start.weekday()]} {b.start.day} {month_calendar.month_abbr[b.start.month]}")
+            self.ev_hint.set(self.ev_hint.get() + " Edits above apply to the entire series.")
+            self.ev_occ_title.set(f"Only {DAY_LONG[b.start.weekday()]}, {b.start.day} {month_calendar.month_abbr[b.start.month]}")
             self.ev_occ_date.set(b.start.date().isoformat())
             self.ev_occ_start.set(_clock(b.start_min))
             self.ev_occ_end.set(_clock(b.end_min))
@@ -2170,7 +2261,7 @@ class UnifiedCalendarGUI:
             self.ev_name_entry.focus_set()
         self._refresh_sidebar()
 
-    # ── ranges: from an event to timetable slots and back ──────────────────
+    # ── ranges ─────────────────────────────────────────────────────────────
     def _event_to_fill(self):
         if not self._range_ctx:
             return
@@ -2201,7 +2292,7 @@ class UnifiedCalendarGUI:
         where = f"{DAY_SHORT[DAYS.index(days[0])]}" + (f" to {DAY_SHORT[DAYS.index(days[-1])]}" if len(days) > 1 else "")
         slots = f"slot {periods[0]}" + (f" to {periods[-1]}" if len(periods) > 1 else "")
         note = f" {replaced} already {'has a subject and will be replaced' if replaced == 1 else 'have subjects and will be replaced'}." if replaced else ""
-        self.fl_summary.set(f"{tt['name']}: {where}, {slots}. That is {len(cells)} slot{'s' if len(cells) != 1 else ''}.{note}")
+        self.fl_summary.set(f"{tt['name']}: {where}, {slots} ({len(cells)} slot{'s' if len(cells) != 1 else ''}).{note}")
         self.fl_name.set("")
         self.fl_priority.set("")
         self.fl_error.set("")
@@ -2229,7 +2320,6 @@ class UnifiedCalendarGUI:
             self.fl_error.set(error)
 
     def _apply_fill(self, tid: str, cells: list[tuple[str, int]], name: str, priority: str, groups: list[str]) -> str:
-        """Write one subject into many timetable cells in a single undoable change. Returns "" or a message."""
         def mutate(config, _state):
             tt = self._tt(tid, config)
             if tt is None:
@@ -2268,7 +2358,7 @@ class UnifiedCalendarGUI:
         self._close_panel()
         tail = f" ({replaced} replaced)" if replaced else ""
         self.status_var.set(f"Filled {made + replaced} slot{'s' if made + replaced != 1 else ''} with {name}{tail}"
-                            f"  ·  saved {datetime.now():%H:%M}  ·  Ctrl+Z to undo")
+                            f"  ·  Saved {datetime.now():%H:%M}  ·  Ctrl+Z to undo")
         return ""
 
     def _open_slot(self, b: Block, focus: bool = True):
@@ -2281,8 +2371,8 @@ class UnifiedCalendarGUI:
         code = DAYS[b.start.weekday()]
         self._reset_context()
         self.slot_ctx = {"tid": tt["id"], "day": code, "period": b.period, "act_id": act.get("id"), "date": b.start.date()}
-        self.sl_title.set(f"{tt['name']}  ·  slot {b.period}")
-        self.sl_sub.set(f"{DAY_LONG[b.start.weekday()]}, repeats every week")
+        self.sl_title.set(f"{tt['name']} · Slot {b.period}")
+        self.sl_sub.set(f"{DAY_LONG[b.start.weekday()]}, repeats weekly")
         self.sl_name.set(act.get("name", ""))
         self.sl_start.set(_clock(b.start_min))
         self.sl_end.set(_clock(b.end_min))
@@ -2300,16 +2390,16 @@ class UnifiedCalendarGUI:
         self._refresh_sidebar()
 
     def _refresh_slot_groups(self):
-        """List the groups this slot belongs to (each removable) and offer the rest."""
+        pal = _get_palette()
         for child in self.sl_groups_box.winfo_children():
             child.destroy()
         if not self.sl_groups:
-            tk.Label(self.sl_groups_box, text="Not in any group.", font=self.f_small, bg=PANEL, fg=INK_SOFT,
+            tk.Label(self.sl_groups_box, text="Not in any group.", font=self.f_small, bg=pal["PANEL"], fg=pal["INK_SOFT"],
                      anchor="w").pack(fill="x")
         for gid in self.sl_groups:
-            row = tk.Frame(self.sl_groups_box, bg=PANEL)
+            row = tk.Frame(self.sl_groups_box, bg=pal["PANEL"])
             row.pack(fill="x", pady=1)
-            tk.Label(row, text=self._group_name(gid), font=self.f_ui, bg=PANEL, fg=INK, anchor="w").pack(
+            tk.Label(row, text=self._group_name(gid), font=self.f_ui, bg=pal["PANEL"], fg=pal["INK"], anchor="w").pack(
                 side="left", fill="x", expand=True)
             ttk.Button(row, text="Remove", style="Quiet.TButton", command=lambda g=gid: self._slot_remove_group(g)).pack(side="right")
         available = [g for g in self.config["groups"] if g["id"] not in self.sl_groups]
@@ -2320,7 +2410,7 @@ class UnifiedCalendarGUI:
     def _slot_add_group(self):
         gid = self._group_choice.get(self.sl_group_var.get())
         if not gid:
-            self.sl_error.set("There is no other group to add. Create one under Groups on the left.")
+            self.sl_error.set("No other group available. Create one under Groups on the left.")
             return
         self.sl_error.set("")
         self.sl_groups.append(gid)
@@ -2335,20 +2425,20 @@ class UnifiedCalendarGUI:
     def _slot_groups_changed(self, message: str):
         self._refresh_slot_groups()
         if self.slot_ctx and self.slot_ctx.get("act_id"):
-            self._save_slot()       # an existing subject saves straight away
+            self._save_slot()
         else:
-            self.status_var.set(f"{message}. It is saved together with the slot’s subject.")
+            self.status_var.set(f"{message}. Saved together with the slot’s subject.")
 
     # ── event editing ──────────────────────────────────────────────────────
     def _save_event(self):
         try:
             name = self.ev_name.get().strip()
             if not name:
-                raise ValueError("Give the event a name.")
+                raise ValueError("Give the event a title.")
             target = parse_date(self.ev_date.get())
             s, e = parse_time(self.ev_start.get()), parse_time(self.ev_end.get())
             if s >= e:
-                raise ValueError("The event has to end after it starts.")
+                raise ValueError("The event must end after it starts.")
             start, end = _clock(s), _clock(e)
             repeat = self.ev_repeat.get()
             days = [d for d in DAYS if self.ev_days[d].get()]
@@ -2356,7 +2446,7 @@ class UnifiedCalendarGUI:
                 raise ValueError("Pick at least one day for the weekly repeat.")
             until = parse_date(self.ev_until.get()).isoformat() if repeat != "Once" and self.ev_until.get().strip() else None
             if until and date.fromisoformat(until) < target:
-                raise ValueError("“Repeat until” has to be on or after the start date.")
+                raise ValueError("“Repeat until” must be on or after the start date.")
             priority = Priority(self.ev_priority.get())
             edit_id = self.edit_rule_id
             draft = self.draft
@@ -2425,7 +2515,6 @@ class UnifiedCalendarGUI:
         self._saved(f"Saved “{name}”{extra}")
 
     def _occurrence(self, mode: str):
-        """Cancel, move or retime a single day of a repeating event (the rule itself is untouched)."""
         rule_id, source = self.edit_rule_id, self.edit_source
         if not rule_id or source is None:
             return
@@ -2436,7 +2525,7 @@ class UnifiedCalendarGUI:
                 new_date = parse_date(self.ev_occ_date.get())
                 s, e = parse_time(self.ev_occ_start.get()), parse_time(self.ev_occ_end.get())
                 if s >= e:
-                    raise ValueError("The day has to end after it starts.")
+                    raise ValueError("The event must end after it starts.")
                 window = TimeWindow(_clock(s), _clock(e))
                 action = ExceptionAction.MOVE if new_date != source else ExceptionAction.MODIFY
 
@@ -2444,7 +2533,7 @@ class UnifiedCalendarGUI:
                 result = create_exception(state, rule_id, action, source, new_date, window)
                 if result.status == "REQUIRES_AI":
                     clash = ", ".join(c.name for c in result.conflicts[:3]) or "something else"
-                    raise ValueError(f"That clashes with {clash} and needs a judgment call, so nothing was changed.")
+                    raise ValueError(f"Clashes with {clash}; nothing was changed.")
                 state.rules, state.exceptions = result.state.rules, result.state.exceptions
 
             self._commit(mutate, f"{'Cancelled' if mode == 'cancel' else 'Changed'} {source.isoformat()}", timetables=False)
@@ -2453,7 +2542,7 @@ class UnifiedCalendarGUI:
             return
         self._close_panel()
         day = f"{DAY_SHORT[source.weekday()]} {source.day} {month_calendar.month_abbr[source.month]}"
-        self._saved(f"Cancelled {day}" if mode == "cancel" else f"Changed {day}")
+        self._saved(f"Cancelled {day}" if mode == "cancel" else f"Updated {day}")
 
     def _delete_event(self):
         rule_id = self.edit_rule_id
@@ -2485,10 +2574,10 @@ class UnifiedCalendarGUI:
         try:
             name = self.sl_name.get().strip()
             if not name:
-                raise ValueError("Give the slot a subject, or use Clear subject.")
+                raise ValueError("Give the slot a subject, or click Clear.")
             s, e = parse_time(self.sl_start.get()), parse_time(self.sl_end.get())
             if s >= e:
-                raise ValueError("The slot has to end after it starts.")
+                raise ValueError("The slot must end after it starts.")
             groups, priority = list(self.sl_groups), self.sl_priority.get()
             tid, day, period, act_id = ctx["tid"], ctx["day"], ctx["period"], ctx.get("act_id")
 
@@ -2529,7 +2618,6 @@ class UnifiedCalendarGUI:
         self._saved(f"Saved {name} on {DAY_SHORT[DAYS.index(day)]}")
 
     def _copy_slot_to_days(self):
-        """Keyboard-friendly twin of dragging the fill handle sideways."""
         ctx = self.slot_ctx
         if not ctx:
             return
@@ -2540,7 +2628,7 @@ class UnifiedCalendarGUI:
             self.sl_error.set("Give the slot a subject first.")
             return
         if not days:
-            self.sl_error.set("Tick at least one other active day to copy to.")
+            self.sl_error.set("Select at least one other active day to copy to.")
             return
         error = self._apply_fill(ctx["tid"], [(d, ctx["period"]) for d in days], name, self.sl_priority.get(),
                                  list(self.sl_groups))
@@ -2593,7 +2681,7 @@ class UnifiedCalendarGUI:
         self._load_break_rows(tt.get("breaks", []))
         self.tt_error.set("")
         hidden = [a for a in tt.get("activities", []) if a.get("day") not in tt.get("days", [])]
-        self.tt_warn.set(f"{len(hidden)} slot subject{'s' if len(hidden) != 1 else ''} fall on days that are off, so they are hidden." if hidden else "")
+        self.tt_warn.set(f"{len(hidden)} slot subject{'s' if len(hidden) != 1 else ''} fall on inactive days and are hidden." if hidden else "")
         self._show_panel("timetable")
         self._refresh_sidebar()
         if focus:
@@ -2608,8 +2696,9 @@ class UnifiedCalendarGUI:
             self._add_break_row(brk)
 
     def _add_break_row(self, brk: dict[str, Any] | None = None):
+        pal = _get_palette()
         brk = brk or {}
-        frame = tk.Frame(self.tt_breaks_box, bg=PANEL, highlightthickness=1, highlightbackground=RULE_STRONG, padx=8, pady=6)
+        frame = tk.Frame(self.tt_breaks_box, bg=pal["PANEL"], highlightthickness=1, highlightbackground=pal["RULE"], padx=8, pady=6)
         frame.pack(fill="x", pady=(0, 6))
         row = {
             "frame": frame,
@@ -2638,12 +2727,12 @@ class UnifiedCalendarGUI:
             if not (name or bs or be):
                 continue
             if not (name and bs and be):
-                raise ValueError("A break needs a name, a start and an end. Fill in all three, or remove the break.")
+                raise ValueError("A break needs a name, start time, and end time.")
             s, e = parse_time(bs), parse_time(be)
             if s >= e:
-                raise ValueError(f"“{name}” has to end after it starts.")
+                raise ValueError(f"“{name}” must end after it starts.")
             if s < day_start or e > day_end:
-                raise ValueError(f"“{name}” has to fall inside the day ({_clock(day_start)}–{_clock(day_end)}).")
+                raise ValueError(f"“{name}” must fall inside the day ({_clock(day_start)}–{_clock(day_end)}).")
             item = dict(row["extra"])
             if not item.get("id"):
                 item["id"] = unique_id("break", taken)
@@ -2673,11 +2762,11 @@ class UnifiedCalendarGUI:
                 raise ValueError("Pick at least one active day.")
             start, end = parse_time(self.tt_start.get()), parse_time(self.tt_end.get())
             if start >= end:
-                raise ValueError("The day has to end after it starts.")
+                raise ValueError("The day must end after it starts.")
             try:
                 period = int(self.tt_period.get().strip())
             except ValueError:
-                raise ValueError("Slot length is a whole number of minutes.") from None
+                raise ValueError("Slot length must be a whole number of minutes.") from None
             if not 1 <= period <= 1440:
                 raise ValueError("Slot length must be between 1 and 1440 minutes.")
             breaks = self._read_breaks(start, end)
@@ -2699,7 +2788,7 @@ class UnifiedCalendarGUI:
             return
         self.tt_id = new_id
         self.tt_error.set("")
-        self.tt_warn.set(f"{hidden} slot subject{'s' if hidden != 1 else ''} fall on days that are off, so they are hidden." if hidden else "")
+        self.tt_warn.set(f"{hidden} slot subject{'s' if hidden != 1 else ''} fall on inactive days and are hidden." if hidden else "")
         self._load_break_rows(breaks)
         self._refresh_sidebar()
         self._redraw()
@@ -2731,7 +2820,7 @@ class UnifiedCalendarGUI:
     def _add_school_template(self):
         if self._tt("school_week"):
             self._open_timetable("school_week")
-            self.status_var.set("A School week timetable already exists, so it’s open instead.")
+            self.status_var.set("School week timetable already exists; opened it instead.")
             return
         template = _school_template()
 
@@ -2856,7 +2945,7 @@ class UnifiedCalendarGUI:
                 if new_id != gid and self._group(new_id, config):
                     raise ValueError("Another group already uses that ID.")
                 group.update({"id": new_id, "name": name, "description": description})
-                if new_id != gid:  # keep every slot's membership pointing at the renamed group
+                if new_id != gid:
                     for tt in config["timetables"]:
                         for act in tt.get("activities", []):
                             act["group_ids"] = [new_id if x == gid else x for x in act.get("group_ids", [])]
@@ -2878,7 +2967,7 @@ class UnifiedCalendarGUI:
 
         def mutate(config, _state):
             config["groups"] = [g for g in config["groups"] if g["id"] != gid]
-            for tt in config["timetables"]:  # slots keep their subjects; only the label goes
+            for tt in config["timetables"]:
                 for act in tt.get("activities", []):
                     act["group_ids"] = [x for x in act.get("group_ids", []) if x != gid]
 
@@ -2888,50 +2977,56 @@ class UnifiedCalendarGUI:
             self.gp_error.set(str(exc))
             return
         self._close_panel()
-        self.status_var.set(f"Deleted group “{group['name']}”. Its slots were kept  ·  Ctrl+Z to undo")
+        self.status_var.set(f"Deleted group “{group['name']}”  ·  Ctrl+Z to undo")
 
     # ── sidebar ────────────────────────────────────────────────────────────
     def _row(self, parent, title: str, subtitle: str, edge: str, active: bool, command: Callable[[], None]):
-        bg = WHITE if active else PANEL
-        row = tk.Frame(parent, bg=bg, padx=8, pady=5, cursor="hand2", takefocus=True, highlightthickness=2,
-                       highlightbackground=INK if active else PANEL, highlightcolor=INK)
+        pal = _get_palette()
+        bg = pal["ACCENT_SOFT"] if active else pal["PANEL"]
+        row = tk.Frame(parent, bg=bg, padx=8, pady=5, cursor="hand2", takefocus=True, highlightthickness=1,
+                       highlightbackground=pal["ACCENT"] if active else pal["PANEL"], highlightcolor=pal["ACCENT"])
         row.pack(fill="x", pady=1)
-        tk.Frame(row, bg=edge, width=4, height=self.S(26)).pack(side="left", padx=(0, 8))
+        dot = tk.Canvas(row, width=self.S(12), height=self.S(12), bg=bg, highlightthickness=0)
+        dot.pack(side="left", padx=(0, 8), anchor="n", pady=3)
+        dot.create_oval(1, 1, self.S(11), self.S(11), fill=edge, outline="")
         text = tk.Frame(row, bg=bg)
         text.pack(side="left", fill="x", expand=True)
-        tk.Label(text, text=title, font=self.f_bold, bg=bg, fg=INK, anchor="w", justify="left",
-                 wraplength=self.S(160)).pack(fill="x")
+        tk.Label(text, text=title, font=self.f_bold, bg=bg, fg=pal["INK"], anchor="w", justify="left",
+                 wraplength=self.S(172)).pack(fill="x")
         if subtitle:
-            tk.Label(text, text=subtitle, font=self.f_small, bg=bg, fg=INK_SOFT, anchor="w", justify="left",
-                     wraplength=self.S(160)).pack(fill="x")
-        for widget in (row, text, *row.winfo_children(), *text.winfo_children()):
+            tk.Label(text, text=subtitle, font=self.f_small, bg=bg, fg=pal["INK_SOFT"], anchor="w", justify="left",
+                     wraplength=self.S(172)).pack(fill="x")
+        for widget in (row, dot, text, *row.winfo_children(), *text.winfo_children()):
             widget.bind("<Button-1>", lambda _e: command())
         row.bind("<Return>", lambda _e: command())
         row.bind("<space>", lambda _e: command())
         return row
 
     def _refresh_sidebar(self):
+        pal = _get_palette()
         for frame in (self.tt_rows, self.group_rows):
             for child in frame.winfo_children():
                 child.destroy()
         if not self.config["timetables"]:
-            tk.Label(self.tt_rows, text="No timetables yet. Use Add to start from the School template or a blank one.",
-                     wraplength=self.S(200), justify="left", anchor="w", font=self.f_small, bg=PANEL, fg=INK_SOFT).pack(fill="x", pady=4)
+            tk.Label(self.tt_rows, text="No timetables yet. Click + to add one.",
+                     wraplength=self.S(210), justify="left", anchor="w", font=self.f_small,
+                     bg=pal["PANEL"], fg=pal["INK_SOFT"]).pack(fill="x", pady=4)
         for tt in self.config["timetables"]:
             days = [d for d in DAYS if d in tt.get("days", [])]
             span = (f"{DAY_SHORT[DAYS.index(days[0])]}–{DAY_SHORT[DAYS.index(days[-1])]}" if len(days) > 1
                     else DAY_SHORT[DAYS.index(days[0])] if days else "No days")
-            detail = f"{span}  {tt.get('start_time', '')}–{tt.get('end_time', '')}"
+            detail = f"{span} · {tt.get('start_time', '')}–{tt.get('end_time', '')}"
             if tt.get("place_tag"):
                 detail += f"\n{tt['place_tag']}"
-            self._row(self.tt_rows, tt["name"], detail, PRIORITY["NORMAL"][1], tt["id"] == self.tt_id,
+            self._row(self.tt_rows, tt["name"], detail, pal["ACCENT"], tt["id"] == self.tt_id,
                       lambda tid=tt["id"]: self._open_timetable(tid))
         if not self.config["groups"]:
-            tk.Label(self.group_rows, text="No groups yet. A group labels slots that belong together, like Club or Exam.",
-                     wraplength=self.S(200), justify="left", anchor="w", font=self.f_small, bg=PANEL, fg=INK_SOFT).pack(fill="x", pady=4)
+            tk.Label(self.group_rows, text="No groups yet. Click + to label related slots.",
+                     wraplength=self.S(210), justify="left", anchor="w", font=self.f_small,
+                     bg=pal["PANEL"], fg=pal["INK_SOFT"]).pack(fill="x", pady=4)
         for group in self.config["groups"]:
             count = len(self._members_of(group["id"]))
-            self._row(self.group_rows, group["name"], f"{count} slot{'s' if count != 1 else ''}", INK_SOFT,
+            self._row(self.group_rows, group["name"], f"{count} slot{'s' if count != 1 else ''}", pal["PRIORITY"]["LOW"][0],
                       group["id"] == self.group_sel, lambda gid=group["id"]: self._open_group(gid))
 
     def _tick(self):
@@ -2941,7 +3036,7 @@ class UnifiedCalendarGUI:
 
 
 def main(focus: str | None = None):
-    try:  # sharp text on high-DPI Windows displays
+    try:
         import ctypes
 
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
