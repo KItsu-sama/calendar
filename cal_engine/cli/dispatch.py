@@ -188,8 +188,11 @@ def _execute_command(argv: list[str]) -> int:
             return _list_calendars(parsed_args.load)
 
     if action == "--activities":
+        state_path = parsed_args.load
+        if not state_path and Path("data/calendar.json").is_file():
+            state_path = "data/calendar.json"
         with trace_stage("query.activities"):
-            return _list_activities(parsed_args.load)
+            return _list_activities(state_path)
 
     tokens = parsed_args.tokens[1:]
 

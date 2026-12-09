@@ -239,8 +239,8 @@ class Help:
 
     def _assist(self, error: str | None = None) -> int:
         if error:
-            self.terminal.console.print(f"[error]Error:[/error] {error}", file=sys.stderr)
-            print(file=sys.stderr)
+            self.terminal.console.print(f"[error]Error:[/error] {error}")
+            print("", file=sys.stderr)
         _display_calendars(self.terminal, self.calendar_path)
         while True:
             self.terminal.rule("What do you want to do?")
