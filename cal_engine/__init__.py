@@ -1,3 +1,8 @@
+"""Calendar scheduling engine."""
+
+__version__ = "v0.3"
+
+
 from .core.models import (
     ActivityRule,
     CalendarException,
@@ -71,6 +76,7 @@ from .core.transactional_persistence import (
 
 
 __all__ = [
+    "__version__",
     "ActivityRule",
     "CalendarException",
     "Flexibility",

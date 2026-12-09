@@ -67,7 +67,7 @@ LIGHT_PALETTE = {
     "INK_FAINT": "#70757A",      # hour labels & muted text
     "RULE": "#DADCE0",           # hairline grid lines
     "RULE_STRONG": "#DADCE0",    # section dividers
-    "CONTROL_EDGE": "#DADCE0",   # input & button borders
+    "CONTROL_EDGE": "#00FFFF",   # cyan input & button borders (high contrast)
     "NOW_LINE": "#EA4335",       # Google Red "now" indicator
     "TODAY_TINT": "#F8FAFD",     # subtle tint on today's column
     "BREAK_FILL": "#F1F3F4",
@@ -91,6 +91,7 @@ DARK_PALETTE = {
     "WHITE": "#303134",
     "SURFACE_HOVER": "#3C4043",
     "ACCENT": "#8AB4F8",
+    "CONTROL_EDGE": "#00FFFF",   # cyan input & button borders (high contrast)
     "ACCENT_HOVER": "#AECBFA",
     "ACCENT_SOFT": "#394457",
     "INK": "#E8EAED",
@@ -374,7 +375,7 @@ class UnifiedCalendarGUI:
         self.k = max(1.0, root.winfo_fpixels("1i") / 96.0)
 
         self.calendar_path = Path(calendar_path) if calendar_path else Path("data/calendar.json")
-        self.config_path = Path(config_path) if config_path else Path("groups_schedules.json")
+        self.config_path = Path(config_path) if config_path else Path("data/groups_schedules.json")
         self.state = CalendarState()
         self.config: dict[str, Any] = empty_config()
 

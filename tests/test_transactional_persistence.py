@@ -22,7 +22,7 @@ from cal_engine import (
 from cal_engine.core.transactional_persistence import _SNAPSHOT_INDEX_NAME
 
 CALENDAR_PATH = "data/calendar.json"
-CONFIG_PATH = "groups_schedules.json"
+CONFIG_PATH = "data/groups_schedules.json"
 
 GROUP_CONFIG = {
     "version": 1,

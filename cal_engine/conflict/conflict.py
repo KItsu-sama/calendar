@@ -162,7 +162,14 @@ def resolve_conflict_locally(resolver: ScheduleResolver, new_rule: ActivityRule,
         raise ValueError("resolve_conflict_locally requires a new_rule with a concrete fixed_interval.")
 
     day_schedule = resolver.build_actual_schedule(on_date, on_date)
-    conflicts = find_overlapping_intervals(day_schedule, new_start, new_end)
+    conflicts = [
+        iv for iv in find_overlapping_intervals(day_schedule, new_start, new_end)
+        if not (
+            iv.activity_id == new_rule.id
+            or (resolver.get_rule(iv.activity_id) is not None
+                and resolver.get_rule(iv.activity_id).name == new_rule.name)
+        )
+    ]
 
     if not conflicts:
         return LocalSolveResult(status="DIRECT_ADD")

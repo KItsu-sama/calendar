@@ -78,7 +78,7 @@ def test_empty_configuration_is_valid_and_has_no_implicit_timetable():
 
 
 def test_v1_config_upgrades_on_load(tmp_path):
-    path = tmp_path / "groups_schedules.json"
+    path = tmp_path / "data/groups_schedules.json"
     path.write_text(json.dumps({
         "version": 1,
         "groups": [{"id": "work", "name": "Work", "priority": "HIGH",
@@ -104,7 +104,7 @@ def test_v1_config_upgrades_on_load(tmp_path):
 
 
 def test_config_round_trip_and_export_preserves_existing_calendar_rules(tmp_path):
-    config_path = tmp_path / "groups_schedules.json"
+    config_path = tmp_path / "data/groups_schedules.json"
     calendar_path = tmp_path / "data" / "calendar.json"
     config = _config([_activity("mon_p1", "MON", "Work block", "09:00", "10:00")])
     save_config(config, config_path)
