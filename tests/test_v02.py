@@ -200,7 +200,7 @@ def test_review_reports_changes_then_quiet(workdir):
     third = _review(workdir)
     assert "+ rules: extra_bio" in third
     assert "~ rules: extra_math (changed: time_constraints)" in third
-    assert "55 derived" in third        # new class picked up: +1 review +1 prep +3 spaced reviews
+    assert "65 derived" in third        # new class recurs in the 14-day review horizon
     assert "extra_bio@2026-10-14" in third
 
 

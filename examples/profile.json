@@ -1,0 +1,21 @@
+{
+  "protected": [
+    {
+      "id": "sleep",
+      "days": "ALL",
+      "start": "22:30",
+      "end": "06:00"
+    },
+    {
+      "id": "dinner",
+      "days": "ALL",
+      "start": "19:00",
+      "end": "19:30",
+      "soft": true
+    }
+  ],
+  "buffer_between_activities_min": 10,
+  "min_block_min": 15,
+  "preferred_study_windows": [],
+  "max_flexible_minutes_per_day": null
+}

@@ -79,6 +79,7 @@ def test_empty_configuration_is_valid_and_has_no_implicit_timetable():
 
 def test_v1_config_upgrades_on_load(tmp_path):
     path = tmp_path / "data/groups_schedules.json"
+    path.parent.mkdir(parents=True)
     path.write_text(json.dumps({
         "version": 1,
         "groups": [{"id": "work", "name": "Work", "priority": "HIGH",

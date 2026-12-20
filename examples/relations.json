@@ -1,0 +1,61 @@
+{
+  "relations": [
+    {
+      "id": "review_after_class",
+      "from": {
+        "match_tags": ["class"]
+      },
+      "relation": "AFTER",
+      "merge": false,
+      "gap": {
+        "min": "PT30M",
+        "max": "P1D"
+      },
+      "duration": {
+        "min": 15,
+        "ideal": 30,
+        "max": 45
+      },
+      "tags": ["review"],
+      "flexibility": "FLEXIBLE",
+      "priority": "NORMAL"
+    },
+    {
+      "id": "prep_before_class",
+      "from": {
+        "match_tags": ["class"]
+      },
+      "relation": "BEFORE",
+      "merge": false,
+      "gap": {
+        "min": "PT15M",
+        "max": "PT15M"
+      },
+      "duration": {
+        "min": 15,
+        "ideal": 30,
+        "max": 45
+      },
+      "tags": ["prep"],
+      "flexibility": "FLEXIBLE",
+      "priority": "NORMAL"
+    },
+    {
+      "id": "spaced_review",
+      "from": {
+        "match_tags": ["class"]
+      },
+      "relation": "AFTER_OFFSETS",
+      "merge": false,
+      "offsets": ["P1D", "P2D", "P3D"],
+      "duration": {
+        "min": 15,
+        "ideal": 30,
+        "max": 45
+      },
+      "tags": ["review", "spaced"],
+      "flexibility": "FLEXIBLE",
+      "priority": "NORMAL"
+    }
+  ]
+}

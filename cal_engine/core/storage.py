@@ -172,6 +172,10 @@ class CalendarState:
             rules = [_activity_rule_from_old_format(item) for item in data]
             return cls(rules=rules, exceptions=[])
         if isinstance(data, dict):
+            if "version" in data and data["version"] != 1:
+                raise StorageError(
+                    f"Unsupported calendar version: {data['version']!r}"
+                )
             # Check if already in new format (version 1 with rules/exceptions)
             if data.get("version") == 1 and isinstance(data.get("rules"), list) and isinstance(data.get("exceptions"), list):
                 # Already in new format, proceed with standard parsing

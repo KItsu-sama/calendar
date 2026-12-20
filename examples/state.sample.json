@@ -1,0 +1,150 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "school",
+      "name": "school",
+      "flexibility": "FIXED",
+      "priority": "HIGH",
+      "group": "school",
+      "tags": ["school"],
+      "recurrence": {
+        "type": "DAILY",
+        "except_days": ["SAT", "SUN"],
+        "valid_until": "2026-10-18"
+      },
+      "time_constraints": {
+        "fixed_interval": {
+          "start_time": "07:30",
+          "end_time": "09:00"
+        }
+      }
+    },
+    {
+      "id": "extra_math",
+      "name": "extra_math",
+      "flexibility": "FIXED",
+      "priority": "HIGH",
+      "group": "math",
+      "tags": ["class", "extra"],
+      "recurrence": {
+        "type": "WEEKLY",
+        "days_of_week": ["TUE", "SAT"],
+        "valid_until": "2026-10-18"
+      },
+      "time_constraints": {
+        "day_time_windows": {
+          "TUE": {
+            "start_time": "17:30",
+            "end_time": "19:00"
+          },
+          "SAT": {
+            "start_time": "17:30",
+            "end_time": "19:00"
+          }
+        }
+      }
+    },
+    {
+      "id": "extra_chems",
+      "name": "extra_chems",
+      "flexibility": "FIXED",
+      "priority": "HIGH",
+      "group": "chemistry",
+      "tags": ["class", "extra"],
+      "recurrence": {
+        "type": "WEEKLY",
+        "days_of_week": ["TUE", "THU"],
+        "valid_until": "2026-10-18"
+      },
+      "time_constraints": {
+        "day_time_windows": {
+          "TUE": {
+            "start_time": "14:00",
+            "end_time": "15:00"
+          },
+          "THU": {
+            "start_time": "14:00",
+            "end_time": "15:00"
+          }
+        }
+      }
+    },
+    {
+      "id": "extra_english",
+      "name": "extra_english",
+      "flexibility": "FIXED",
+      "priority": "HIGH",
+      "group": "english",
+      "tags": ["class", "extra"],
+      "recurrence": {
+        "type": "WEEKLY",
+        "days_of_week": ["TUE", "THU"],
+        "valid_until": "2026-10-18"
+      },
+      "time_constraints": {
+        "day_time_windows": {
+          "TUE": {
+            "start_time": "15:30",
+            "end_time": "16:30"
+          },
+          "THU": {
+            "start_time": "15:30",
+            "end_time": "16:30"
+          }
+        }
+      }
+    },
+    {
+      "id": "extra_ielts",
+      "name": "extra_ielts",
+      "flexibility": "FIXED",
+      "priority": "HIGH",
+      "group": "english",
+      "tags": ["class", "extra"],
+      "recurrence": {
+        "type": "WEEKLY",
+        "days_of_week": ["TUE", "SAT"],
+        "valid_until": "2026-10-18"
+      },
+      "time_constraints": {
+        "day_time_windows": {
+          "TUE": {
+            "start_time": "15:00",
+            "end_time": "16:00"
+          },
+          "SAT": {
+            "start_time": "15:00",
+            "end_time": "16:00"
+          }
+        }
+      }
+    },
+    {
+      "id": "extra_phy",
+      "name": "extra_phy",
+      "flexibility": "FIXED",
+      "priority": "HIGH",
+      "group": "physics",
+      "tags": ["class", "extra"],
+      "recurrence": {
+        "type": "WEEKLY",
+        "days_of_week": ["TUE", "SAT"],
+        "valid_until": "2026-10-18"
+      },
+      "time_constraints": {
+        "day_time_windows": {
+          "TUE": {
+            "start_time": "16:00",
+            "end_time": "17:00"
+          },
+          "SAT": {
+            "start_time": "16:00",
+            "end_time": "17:00"
+          }
+        }
+      }
+    }
+  ],
+  "exceptions": []
+}

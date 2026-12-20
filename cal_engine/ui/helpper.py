@@ -107,8 +107,6 @@ class Help:
         if self.debug_enabled and "--debug" not in args:
             args = [*args, "--debug"]
         result = subprocess.run([self.python, str(self.entrypoint), *args])
-        if self._ask_yes_no("Exit? (y/n): "):
-            sys.exit(0)
         return result.returncode
             
 
