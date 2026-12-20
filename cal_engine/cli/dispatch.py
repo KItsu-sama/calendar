@@ -25,7 +25,40 @@ from .mutations import _run_mutation
 from .output import _print_json
 from .queries import _list_calendars, _list_activities, _run_query
 from .special import _run_batch, _run_today, _run_week
+from .mutations import _default_changes_path
 from ..debuger.trace import trace_stage
+
+
+def _default_calendar_path() -> str:
+    """Calendar used when the caller does not pass --load/--save."""
+    for candidate in ("data/calendar.json", "calendar.json"):
+        if Path(candidate).is_file():
+            return candidate
+    return "data/calendar.json"
+
+
+def _apply_default_calendar(parsed_args, action: str) -> None:
+    """Default mutations to one calendar and make edits persist to it."""
+    mutating = action in {
+        "--add",
+        "--remove",
+        "--change",
+        "--move",
+        "--cancel",
+        "--exception",
+        "--reset",
+    }
+    if mutating:
+        if parsed_args.load is None and parsed_args.save is None:
+            default = _default_calendar_path()
+            parsed_args.save = default
+            if Path(default).is_file():
+                parsed_args.load = default
+        elif parsed_args.load is None:
+            if parsed_args.save and Path(parsed_args.save).is_file():
+                parsed_args.load = parsed_args.save
+        elif parsed_args.save is None:
+            parsed_args.save = parsed_args.load
 
 
 def _execute_command(argv: list[str]) -> int:
@@ -117,6 +150,7 @@ def _execute_command(argv: list[str]) -> int:
     if batch_index is not None:
         with trace_stage("batch.options.parse"):
             global_args = _global_parser().parse_args(argv[:batch_index])
+        _apply_default_calendar(global_args, "--add")
         remaining = argv[batch_index + 1:]
 
         if len(remaining) != 1:
@@ -182,6 +216,11 @@ def _execute_command(argv: list[str]) -> int:
     with trace_stage("action.arguments.parse"):
         parsed_args = _master_parser().parse_args(command_argv)
     action = f"--{parsed_args.command}"
+    if action == "--wipe":
+        action = "--reset"
+
+    if action != "--list-calendars":
+        _apply_default_calendar(parsed_args, action)
 
     if action == "--list-calendars":
         with trace_stage("query.list-calendars"):
@@ -189,8 +228,9 @@ def _execute_command(argv: list[str]) -> int:
 
     if action == "--activities":
         state_path = parsed_args.load
-        if not state_path and Path("data/calendar.json").is_file():
-            state_path = "data/calendar.json"
+        if not state_path:
+            default = _default_calendar_path()
+            state_path = default if Path(default).is_file() else None
         with trace_stage("query.activities"):
             return _list_activities(state_path)
 
@@ -204,12 +244,10 @@ def _execute_command(argv: list[str]) -> int:
     state_path = parsed_args.load
 
     # Convenience default for whole-calendar reports.
-    if (
-        action == "--generate-prompt"
-        and not state_path
-        and Path("data/calendar.json").is_file()
-    ):
-        state_path = "data/calendar.json"
+    if action == "--generate-prompt" and not state_path:
+        default = _default_calendar_path()
+        if Path(default).is_file():
+            state_path = default
 
     with trace_stage("state.load"):
         state = CalendarState.load(state_path) if state_path else CalendarState()
@@ -218,9 +256,7 @@ def _execute_command(argv: list[str]) -> int:
         if tokens:
             raise CLIError("--reset does not accept extra arguments.")
 
-        target = parsed_args.save or parsed_args.load
-        if not target:
-            target = "data/calendar.json" if Path("data/calendar.json").is_file() else "calendar.json"
+        target = parsed_args.save or parsed_args.load or _default_calendar_path()
 
         # Reload target so reset reflects and logs what is actually cleared.
         reset_state = CalendarState.load(target) if Path(target).is_file() else state
@@ -234,7 +270,7 @@ def _execute_command(argv: list[str]) -> int:
             "RESET",
             activities=old_activity_ids,
             details=f"Removed {len(old_activity_ids)} activities.",
-            log_path=Path(target).with_name("cal_changes.jsonl"),
+            log_path=_default_changes_path(),
         )
 
         _print_json({

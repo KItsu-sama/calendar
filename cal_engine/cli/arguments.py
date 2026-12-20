@@ -33,6 +33,7 @@ _MASTER_ACTIONS = (
     "--list-calendars",
     "--activities",
     "--reset",
+    "--wipe",
 )
 
 DIRECT_ACTIONS = {
@@ -153,11 +154,17 @@ def _global_parser() -> argparse.ArgumentParser:
         prog="python main.py",
         description="cal scheduling engine: definitions, direct manipulation, and schedule inspection.",
         epilog=(
+            "Wipe the current calendar: --reset or --wipe. "
+            "Use --load/--save to select a calendar file; mutations default to "
+            "calendar.json (or data/calendar.json) and save back to it. "
+            "--add accepts multiple names with shared options; --group ID "
+            "assigns them to a group (created if missing).\n"
             "Global --load/--save/--reference-date options must precede the action. "
             "Examples:\n"
             "  python main.py --save state.json --add --fixed lunch --daily --time 13:00-14:00\n"
             "  python main.py --load state.json --move math --to sat\n"
             "  python main.py --load state.json --change school --time 07:30-12:00\n"
+            "  python main.py --add --todo proj_cal proj_web proj_grid --daily --min 30m --max 1h --time 18:00-20:00 --group code_proj\n"
             "  python main.py --load state.json --schedule --from 21/9 --to 27/9"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -167,12 +174,25 @@ def _global_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Show diagnostic execution tracing on stderr.",
     )
-    parser.add_argument("--load", help="Load calendar state JSON before the action.")
-    parser.add_argument("--save", help="Save the resulting calendar state JSON after a mutation.")
+    parser.add_argument(
+        "--load",
+        help="Calendar JSON to load before the action (default: calendar.json, or data/calendar.json if present).",
+    )
+    parser.add_argument(
+        "--save",
+        help="Calendar JSON to save after a mutation (defaults to the --load file, or calendar.json/data/calendar.json).",
+    )
     parser.add_argument(
         "--reference-date",
         default=date.today().isoformat(),
         help="Anchor date (YYYY-MM-DD or D/M) for omitted dates and weekday names.",
+    )
+    parser.add_argument(
+        "--reset",
+        "--wipe",
+        dest="reset",
+        action="store_true",
+        help="Wipe all schedules and exceptions from the selected calendar.",
     )
     parser.add_argument("--on", help="Reference date (YYYY-MM-DD or D/M) for review/week commands.")
     review_args(parser)
@@ -230,6 +250,28 @@ def _pop_value(tokens: list[str], flag: str) -> tuple[list[str], Optional[str]]:
         else:
             index += 1
     return remaining, value
+
+
+def _parse_add_rules(tokens: list[str], reference: date) -> tuple[list[ActivityRule], str | None]:
+    tokens, group = _pop_value(tokens, "--group")
+    if not tokens or tokens[0] not in PRIMARY_FLAGS:
+        raise CLIError("Expected an activity command such as --fixed NAME --time HH:MM-HH:MM.")
+    primary = tokens[0]
+    if len(tokens) < 2 or tokens[1].startswith("--"):
+        raise CLIError("--add requires at least one activity name.")
+    names = [tokens[1]]
+    index = 2
+    while index < len(tokens) and not tokens[index].startswith("--"):
+        names.append(tokens[index])
+        index += 1
+    modifiers = tokens[index:]
+    rules: list[ActivityRule] = []
+    for name in names:
+        rule, _ = _activity_from_tokens([primary, name] + modifiers, reference)
+        if group:
+            rule.group_ids = [group]
+        rules.append(rule)
+    return rules, group
 
 
 def _activity_from_tokens(tokens: list[str], reference: date) -> tuple[ActivityRule, date]:

@@ -7,6 +7,7 @@ from typing import Optional
 from ..scheduling.batch import import_batch_file
 from ..scheduling.change_log import log_change
 from ..core.storage import CalendarState
+from .mutations import _default_changes_path
 from .output import _print_json
 
 
@@ -37,11 +38,7 @@ def _run_batch(
         "BATCH_IMPORT",
         activities=added,
         details=f"Imported {len(added)} activities from {path}.",
-        log_path=(
-            Path(save_path).with_name("cal_changes.jsonl")
-            if save_path
-            else "cal_changes.jsonl"
-        ),
+        log_path=_default_changes_path(),
     )
 
     return 0

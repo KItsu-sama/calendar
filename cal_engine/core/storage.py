@@ -166,17 +166,69 @@ class CalendarState:
 
     @classmethod
     def from_dict(cls, data: dict) -> "CalendarState":
-        if not isinstance(data, dict) or data.get("version") != 1:
-            raise StorageError("Calendar state must be an object with version 1.")
-        if not isinstance(data.get("rules"), list) or not isinstance(data.get("exceptions"), list):
-            raise StorageError("Calendar state must contain 'rules' and 'exceptions' arrays.")
-        try:
-            return cls(
-                rules=[activity_rule_from_dict(item) for item in data["rules"]],
-                exceptions=[calendar_exception_from_dict(item) for item in data["exceptions"]],
-            )
-        except (KeyError, TypeError, ValueError) as error:
-            raise StorageError(f"Invalid calendar state: {error}") from None
+        # Auto-migrate old calendar formats to the new layout (version 1 with rules/exceptions)
+        if isinstance(data, list):
+            # Old format: flat list of activity objects
+            rules = [_activity_rule_from_old_format(item) for item in data]
+            return cls(rules=rules, exceptions=[])
+        if isinstance(data, dict):
+            # Check if already in new format (version 1 with rules/exceptions)
+            if data.get("version") == 1 and isinstance(data.get("rules"), list) and isinstance(data.get("exceptions"), list):
+                # Already in new format, proceed with standard parsing
+                try:
+                    return cls(
+                        rules=[activity_rule_from_dict(item) for item in data["rules"]],
+                        exceptions=[calendar_exception_from_dict(item) for item in data["exceptions"]],
+                    )
+                except (KeyError, TypeError, ValueError) as error:
+                    raise StorageError(f"Invalid calendar state: {error}") from None
+            elif "id" in data and "name" in data:
+                # Old dict format: single activity rule, wrap it
+                try:
+                    rule = _activity_rule_from_old_format(data)
+                    return cls(rules=[rule], exceptions=[])
+                except Exception:
+                    raise StorageError(f"Invalid old format rule: {data}")
+            else:
+                # Unknown format, try standard parsing first, then migration
+                rules = data.get("rules", [])
+                exceptions = data.get("exceptions", [])
+                try:
+                    return cls(
+                        rules=[activity_rule_from_dict(item) for item in rules],
+                        exceptions=[calendar_exception_from_dict(item) for item in exceptions],
+                    )
+                except (KeyError, TypeError, ValueError):
+                    pass
+            # Fallback: try to migrate from any remaining old format
+            try:
+                return cls._migrate_from_old_format(data)
+            except StorageError as e:
+                raise StorageError(f"Could not load calendar state: invalid format. Original error: {e}") from None
+        # Should not reach here, but fallback
+        raise StorageError("Could not parse calendar state")
+
+    @classmethod
+    def _migrate_from_old_format(cls, data: dict) -> "CalendarState":
+        """Migrate from old calendar formats to the new layout."""
+        rules = []
+        exceptions = []
+
+        # Handle flat list of rules (most common old format)
+        if isinstance(data.get("rules"), list):
+            for item in data["rules"]:
+                rule = _convert_old_rule_dict(item)
+                if rule is not None:
+                    rules.append(rule)
+
+        # Handle exceptions if present
+        if isinstance(data.get("exceptions"), list):
+            for item in data["exceptions"]:
+                exc = _convert_old_exception_dict(item)
+                if exc is not None:
+                    exceptions.append(exc)
+
+        return cls(rules=rules, exceptions=exceptions)
 
     @classmethod
     def load(cls, path: str | Path) -> "CalendarState":
@@ -187,20 +239,10 @@ class CalendarState:
         return cls.from_dict(data)
 
     def save(self, path: str | Path) -> None:
-        """Save calendar state to JSON atomically using a unique temporary file.
-
-        The save is atomic: the destination file is either fully updated or left
-        unchanged if an error occurs during the write.
-
-        Uses tempfile.mkstemp() with a unique prefix in the same directory
-        to avoid conflicts with concurrent saves or leftover .tmp files,
-        then os.replace() for atomic rename.
-        """
+        """Save calendar state to JSON atomically using a unique temporary file."""
         destination = Path(path)
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
-            # Create a unique temporary file in the same directory to avoid
-            # conflicts with concurrent saves or leftover .tmp files.
             fd, temporary_path = tempfile.mkstemp(
                 suffix=".tmp",
                 dir=str(destination.parent),
@@ -208,14 +250,12 @@ class CalendarState:
             )
             os.close(fd)
             try:
-                with open(temporary_path, "w", encoding="utf-8") as f:
-                    f.write(
+                with open(temporary_path, "w", encoding="utf-8") as file:
+                    file.write(
                         json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n"
                     )
-                # Atomically replace the destination with the temporary file.
                 os.replace(temporary_path, str(destination))
             except BaseException:
-                # Clean up the temporary file on any failure.
                 try:
                     os.unlink(temporary_path)
                 except OSError:
@@ -223,3 +263,94 @@ class CalendarState:
                 raise
         except OSError as error:
             raise StorageError(f"Could not save calendar state '{path}': {error}") from None
+
+
+def _convert_old_rule_dict(data: dict) -> ActivityRule | None:
+    """Convert an old-style rule dict to ActivityRule."""
+    if not isinstance(data, dict):
+        return None
+    try:
+        from .models import (
+            Flexibility,
+            Priority,
+            RecurrenceType,
+            TimeWindow,
+            Recurrence,
+            TimeConstraints,
+        )
+
+        # Extract recurrence
+        recurrence_data = data.get("recurrence", {})
+        rec_type = recurrence_data.get("type", "WEEKLY")
+        days_of_week = recurrence_data.get("days_of_week", [])
+        valid_from = recurrence_data.get("valid_from")
+
+        recurrence = Recurrence(
+            type=RecurrenceType(rec_type) if isinstance(rec_type, str) else RecurrenceType.WEEKLY,
+            days_of_week=days_of_week or [],
+            valid_from=valid_from,
+        )
+
+        # Extract time constraints
+        tc_data = data.get("time_constraints", {})
+        fixed_interval = tc_data.get("fixed_interval")
+        if fixed_interval:
+            tw = TimeWindow(start_time=fixed_interval.get("start_time", "07:00"), end_time=fixed_interval.get("end_time", "08:00"))
+            time_constraints = TimeConstraints(fixed_interval=tw)
+        else:
+            time_constraints = TimeConstraints()
+
+        return ActivityRule(
+            id=data.get("id", ""),
+            name=data.get("name", ""),
+            flexibility=Flexibility(data.get("flexibility", "FIXED")),
+            priority=Priority(data.get("priority", "NORMAL")),
+            recurrence=recurrence,
+            time_constraints=time_constraints,
+            move_options=None,
+        )
+    except Exception:
+        return None
+
+
+def _activity_rule_from_old_format(data: dict) -> ActivityRule:
+    """Parse an activity rule from an old/dict format object."""
+    from .models import (
+        Flexibility,
+        Priority,
+        RecurrenceType,
+        TimeWindow,
+        Recurrence,
+        TimeConstraints,
+    )
+
+    # Extract recurrence
+    recurrence_data = data.get("recurrence", {})
+    rec_type = recurrence_data.get("type", "WEEKLY")
+    days_of_week = recurrence_data.get("days_of_week", [])
+    valid_from = recurrence_data.get("valid_from")
+
+    recurrence = Recurrence(
+        type=RecurrenceType(rec_type) if isinstance(rec_type, str) else RecurrenceType.WEEKLY,
+        days_of_week=days_of_week or [],
+        valid_from=valid_from,
+    )
+
+    # Extract time constraints
+    tc_data = data.get("time_constraints", {})
+    fixed_interval = tc_data.get("fixed_interval")
+    if fixed_interval:
+        tw = TimeWindow(start_time=fixed_interval.get("start_time", "07:00"), end_time=fixed_interval.get("end_time", "08:00"))
+        time_constraints = TimeConstraints(fixed_interval=tw)
+    else:
+        time_constraints = TimeConstraints()
+
+    return ActivityRule(
+        id=data.get("id", ""),
+        name=data.get("name", ""),
+        flexibility=Flexibility(data.get("flexibility", "FIXED")),
+        priority=Priority(data.get("priority", "NORMAL")),
+        recurrence=recurrence,
+        time_constraints=time_constraints,
+        move_options=None,
+    )

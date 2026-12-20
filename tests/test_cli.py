@@ -79,6 +79,32 @@ def test_debug_help_is_successful_and_lists_debug_option():
     assert "TRACE failed" not in result.stderr
 
 
+def test_help_lists_reset_and_wipe_options():
+    result = _run("--help")
+
+    assert result.returncode == 0
+    assert "--reset" in result.stdout
+    assert "--wipe" in result.stdout
+    assert "Wipe all schedules" in result.stdout
+
+
+def test_reset_and_wipe_clear_saved_calendar(tmp_path):
+    path = tmp_path / "state.json"
+    _add(path, "school", "--fixed", "--daily", "--time", "07:00-11:30")
+
+    for option in ("--reset", "--wipe"):
+        reset_path = tmp_path / f"{option[2:]}.json"
+        _add(reset_path, "lunch", "--fixed", "--daily", "--time", "13:00-14:00")
+
+        result = _run("--load", reset_path, "--save", reset_path, option)
+
+        assert result.returncode == 0, result.stderr
+        output = json.loads(result.stdout)
+        assert output["status"] == "RESET"
+        assert output["count"] == 1
+        assert json.loads(reset_path.read_text(encoding="utf-8"))["rules"] == []
+
+
 def test_debug_mutation_does_not_change_audit_history(tmp_path):
     definition = (
         "--reference-date", "2026-09-21", "--save",
@@ -86,23 +112,29 @@ def test_debug_mutation_does_not_change_audit_history(tmp_path):
     )
     normal_path = tmp_path / "normal" / "state.json"
     debug_path = tmp_path / "debug" / "state.json"
+    audit = Path("data/cal_changes.jsonl")
+
+    before = audit.read_text(encoding="utf-8").splitlines() if audit.is_file() else []
+
     normal = _run(*definition[:3], normal_path, *definition[3:])
     debug = _run("--debug", *definition[:3], debug_path, *definition[3:])
 
     assert normal.returncode == debug.returncode == 0
     assert normal.stdout == debug.stdout
 
-    normal_audit = normal_path.with_name("cal_changes.jsonl").read_text(encoding="utf-8")
-    debug_audit = debug_path.with_name("cal_changes.jsonl").read_text(encoding="utf-8")
-    normal_events = [json.loads(line) for line in normal_audit.splitlines()]
-    debug_events = [json.loads(line) for line in debug_audit.splitlines()]
-    for event in normal_events + debug_events:
+    after = audit.read_text(encoding="utf-8").splitlines()
+    new_events = [json.loads(line) for line in after[len(before):]]
+    for event in new_events:
         event.pop("timestamp")
 
-    assert len(debug_events) == len(normal_events) == 1
-    assert debug_events == normal_events
-    assert "TRACE" not in debug_audit
-    assert "DEBUG REPORT" not in debug_audit
+    assert len(new_events) == 2
+    assert new_events == [
+        {"action": "ADD", "activities": ["lunch"], "details": "status=DIRECT_ADD"},
+        {"action": "ADD", "activities": ["lunch"], "details": "status=DIRECT_ADD"},
+    ]
+    combined = "\n".join(after)
+    assert "TRACE" not in combined
+    assert "DEBUG REPORT" not in combined
 
 
 def test_move_change_schedule_and_free_recalculate(tmp_path):
@@ -176,6 +208,236 @@ def test_add_cancel_exception_and_remove_actions(tmp_path):
     assert removed.returncode == 0, removed.stderr
     state = json.loads(path.read_text(encoding="utf-8"))
     assert [rule["id"] for rule in state["rules"]] == ["lunch", "math"]
+
+
+def _run_in(cwd, *args):
+    return subprocess.run(
+        [sys.executable, "-B", str(ROOT / "main.py"), *map(str, args)],
+        cwd=cwd,
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        check=False,
+    )
+
+
+def test_add_uses_default_calendar_without_load_save(tmp_path):
+    calendar = tmp_path / "calendar.json"
+    calendar.write_text(
+        json.dumps({"version": 1, "rules": [], "exceptions": []}),
+        encoding="utf-8",
+    )
+
+    result = _run_in(
+        tmp_path,
+        "--reference-date", "2026-09-21",
+        "--add", "--fixed", "proj_cal", "--daily", "--time", "18:00-19:00",
+    )
+
+    assert result.returncode == 0, result.stderr
+    state = json.loads(calendar.read_text(encoding="utf-8"))
+    assert [rule["id"] for rule in state["rules"]] == ["proj_cal"]
+
+
+def test_mutations_persist_to_default_calendar(tmp_path):
+    calendar = tmp_path / "calendar.json"
+    calendar.write_text(
+        json.dumps({"version": 1, "rules": [], "exceptions": []}),
+        encoding="utf-8",
+    )
+
+    added = _run_in(
+        tmp_path,
+        "--reference-date", "2026-09-21",
+        "--add", "--fixed", "proj_cal", "--daily", "--time", "18:00-19:00",
+    )
+    assert added.returncode == 0, added.stderr
+
+    changed = _run_in(
+        tmp_path,
+        "--reference-date", "2026-09-21",
+        "--change", "proj_cal", "--time", "17:00-18:00",
+    )
+    assert changed.returncode == 0, changed.stderr
+
+    state = json.loads(calendar.read_text(encoding="utf-8"))
+    assert [rule["id"] for rule in state["rules"]] == ["proj_cal"]
+    assert state["rules"][0]["time_constraints"]["fixed_interval"] == {
+        "start_time": "17:00",
+        "end_time": "18:00",
+    }
+
+
+def test_save_only_loads_existing_calendar(tmp_path):
+    calendar = tmp_path / "calendar.json"
+    calendar.write_text(
+        json.dumps({"version": 1, "rules": [], "exceptions": []}),
+        encoding="utf-8",
+    )
+
+    seeded = _run_in(
+        tmp_path,
+        "--reference-date", "2026-09-21",
+        "--load", calendar, "--save", calendar,
+        "--add", "--fixed", "proj_cal", "--daily", "--time", "18:00-19:00",
+    )
+    assert seeded.returncode == 0, seeded.stderr
+
+    added = _run_in(
+        tmp_path,
+        "--reference-date", "2026-09-21",
+        "--save", calendar,
+        "--add", "--fixed", "proj_web", "--daily", "--time", "19:00-20:00",
+    )
+    assert added.returncode == 0, added.stderr
+
+    state = json.loads(calendar.read_text(encoding="utf-8"))
+    assert [rule["id"] for rule in state["rules"]] == ["proj_cal", "proj_web"]
+
+
+def test_save_only_creates_missing_calendar(tmp_path):
+    calendar = tmp_path / "new.json"
+
+    result = _run_in(
+        tmp_path,
+        "--reference-date", "2026-09-21",
+        "--save", calendar,
+        "--add", "--fixed", "proj_cal", "--daily", "--time", "18:00-19:00",
+    )
+
+    assert result.returncode == 0, result.stderr
+    state = json.loads(calendar.read_text(encoding="utf-8"))
+    assert [rule["id"] for rule in state["rules"]] == ["proj_cal"]
+
+
+def test_load_only_saves_back(tmp_path):
+    calendar = tmp_path / "calendar.json"
+    calendar.write_text(
+        json.dumps({"version": 1, "rules": [], "exceptions": []}),
+        encoding="utf-8",
+    )
+
+    seeded = _run_in(
+        tmp_path,
+        "--reference-date", "2026-09-21",
+        "--load", calendar, "--save", calendar,
+        "--add", "--fixed", "proj_cal", "--daily", "--time", "18:00-19:00",
+    )
+    assert seeded.returncode == 0, seeded.stderr
+
+    changed = _run_in(
+        tmp_path,
+        "--reference-date", "2026-09-21",
+        "--load", calendar,
+        "--change", "proj_cal", "--time", "17:00-18:00",
+    )
+    assert changed.returncode == 0, changed.stderr
+
+    state = json.loads(calendar.read_text(encoding="utf-8"))
+    assert state["rules"][0]["time_constraints"]["fixed_interval"] == {
+        "start_time": "17:00",
+        "end_time": "18:00",
+    }
+
+
+def test_batch_adds_multiple_activities_to_default_calendar(tmp_path):
+    calendar = tmp_path / "calendar.json"
+    calendar.write_text(
+        json.dumps({"version": 1, "rules": [], "exceptions": []}),
+        encoding="utf-8",
+    )
+    batch = tmp_path / "projects.txt"
+    batch.write_text(
+        'event "proj_cal"\n  daily 18:00-19:00\n'
+        '\n'
+        'event "proj_web"\n  daily 19:00-20:00\n',
+        encoding="utf-8",
+    )
+
+    result = _run_in(tmp_path, "--batch", batch)
+
+    assert result.returncode == 0, result.stderr
+    state = json.loads(calendar.read_text(encoding="utf-8"))
+    assert [rule["id"] for rule in state["rules"]] == ["proj_cal", "proj_web"]
+
+
+def test_add_multiple_activities_with_shared_options(tmp_path):
+    calendar = tmp_path / "calendar.json"
+    calendar.write_text(
+        json.dumps({"version": 1, "rules": [], "exceptions": []}),
+        encoding="utf-8",
+    )
+
+    result = _run_in(
+        tmp_path,
+        "--reference-date", "2026-09-21",
+        "--load", calendar, "--save", calendar,
+        "--add", "--todo", "proj_cal", "proj_web", "proj_grid",
+        "--daily", "--min", "30m", "--max", "1h", "--time", "18:00-20:00",
+    )
+
+    assert result.returncode == 0, result.stderr
+    output = json.loads(result.stdout)
+    assert output["status"] == "ADDED"
+    assert output["activity_ids"] == ["proj_cal", "proj_web", "proj_grid"]
+
+    state = json.loads(calendar.read_text(encoding="utf-8"))
+    assert [rule["id"] for rule in state["rules"]] == ["proj_cal", "proj_web", "proj_grid"]
+    for rule in state["rules"]:
+        assert rule["time_constraints"]["min_duration_minutes"] == 30
+        assert rule["time_constraints"]["max_duration_minutes"] == 60
+
+
+def test_add_multiple_activities_to_group_creates_group(tmp_path):
+    calendar = tmp_path / "calendar.json"
+    calendar.write_text(
+        json.dumps({"version": 1, "rules": [], "exceptions": []}),
+        encoding="utf-8",
+    )
+
+    result = _run_in(
+        tmp_path,
+        "--reference-date", "2026-09-21",
+        "--load", calendar, "--save", calendar,
+        "--add", "--todo", "proj_cal", "proj_web", "proj_grid",
+        "--daily", "--min", "30m", "--max", "1h", "--time", "18:00-20:00",
+        "--group", "code_proj",
+    )
+
+    assert result.returncode == 0, result.stderr
+    state = json.loads(calendar.read_text(encoding="utf-8"))
+    assert [rule["id"] for rule in state["rules"]] == ["proj_cal", "proj_web", "proj_grid"]
+    assert all(rule["group_ids"] == ["code_proj"] for rule in state["rules"])
+
+    config = json.loads((tmp_path / "data/groups_schedules.json").read_text(encoding="utf-8"))
+    assert any(group["id"] == "code_proj" for group in config["groups"])
+
+
+def test_add_single_activity_to_group_creates_group(tmp_path):
+    calendar = tmp_path / "calendar.json"
+    calendar.write_text(
+        json.dumps({"version": 1, "rules": [], "exceptions": []}),
+        encoding="utf-8",
+    )
+
+    result = _run_in(
+        tmp_path,
+        "--reference-date", "2026-09-21",
+        "--load", calendar, "--save", calendar,
+        "--add", "--todo", "proj_cal",
+        "--daily", "--min", "30m", "--max", "1h", "--time", "18:00-19:00",
+        "--group", "code_proj",
+    )
+
+    assert result.returncode == 0, result.stderr
+    output = json.loads(result.stdout)
+    assert output["activity_id"] == "proj_cal"
+
+    state = json.loads(calendar.read_text(encoding="utf-8"))
+    assert state["rules"][0]["group_ids"] == ["code_proj"]
+
+    config = json.loads((tmp_path / "data/groups_schedules.json").read_text(encoding="utf-8"))
+    assert [group["id"] for group in config["groups"]] == ["code_proj"]
 
 
 def test_preview_conflicts_and_generate_prompt(tmp_path):

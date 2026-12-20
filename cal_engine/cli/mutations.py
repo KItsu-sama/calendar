@@ -1,6 +1,7 @@
 # Commands that modify calendar state
 
 import copy
+from pathlib import Path
 from typing import Optional
 from datetime import date, timedelta
 
@@ -16,6 +17,7 @@ from ..core.models import (
     RecurrenceType,
 )
 from ..core.operations import (
+    OperationResult,
     add_activity,
     change_activity,
     create_exception,
@@ -27,11 +29,17 @@ from ..core.storage import CalendarState
 from .arguments import (
     _activity_from_tokens,
     _direct_parser,
+    _parse_add_rules,
     _parse_cli_date,
     _source_date,
 )
 from .errors import CLIError
 from .output import _print_json
+
+def _default_changes_path() -> Path:
+    """Change log lives next to the default calendar in data/."""
+    return Path("data/cal_changes.jsonl")
+
 
 def _complete(result, save_path: Optional[str]) -> int:
     _print_json(result.to_dict())
@@ -46,15 +54,45 @@ def _complete(result, save_path: Optional[str]) -> int:
         result.action,
         activities=[result.activity_id],
         details=f"status={result.status}",
-        log_path=(
-            __import__("pathlib").Path(save_path).with_name("cal_changes.jsonl")
-            if save_path
-            else "cal_changes.jsonl"
-        ),
+        log_path=_default_changes_path(),
     )
 
     return 0
 
+
+def _ensure_group(group_id: str) -> None:
+    from ..groups.group_schedule import load_config, save_config
+
+    path = Path("data/groups_schedules.json")
+    config = load_config(path) if path.is_file() else {"version": 2, "groups": [], "timetables": []}
+    groups = config.setdefault("groups", [])
+    if not any(str(group.get("id", "")) == group_id for group in groups):
+        groups.append({"id": group_id, "name": group_id, "description": ""})
+        save_config(config, path)
+
+
+def _complete_add_many(
+    results: list[OperationResult],
+    state: CalendarState,
+    save_path: Optional[str],
+) -> int:
+    _print_json(
+        {
+            "status": "ADDED",
+            "action": "ADD",
+            "activity_ids": [result.activity_id for result in results],
+            "results": [result.to_dict() for result in results],
+        }
+    )
+    if save_path:
+        state.save(save_path)
+    log_change(
+        "ADD",
+        activities=[result.activity_id for result in results],
+        details=f"status=ADDED count={len(results)}",
+        log_path=_default_changes_path(),
+    )
+    return 0
 
 
 def _run_mutation(
@@ -67,8 +105,29 @@ def _run_mutation(
     if action == "--add":
         if not tokens:
             raise CLIError("--add requires an activity command.")
-        rule, _ = _activity_from_tokens(tokens, reference)
-        return _complete(add_activity(state, rule, reference), save_path)
+        rules, group = _parse_add_rules(tokens, reference)
+        if group:
+            _ensure_group(group)
+        if len(rules) == 1:
+            return _complete(add_activity(state, rules[0], reference), save_path)
+        candidate = state
+        results = []
+        for rule in rules:
+            result = add_activity(candidate, rule, reference)
+            if result.status == "REQUIRES_AI":
+                failure = OperationResult(
+                    state=state,
+                    status=result.status,
+                    action="ADD",
+                    activity_id=rule.id,
+                    conflicts=result.conflicts,
+                    changes=result.changes,
+                    reason=result.reason,
+                )
+                return _complete(failure, save_path)
+            results.append(result)
+            candidate = result.state
+        return _complete_add_many(results, candidate, save_path)
 
     args = _direct_parser(action).parse_args(tokens)
     source = _source_date(state, args, reference) if action in {"--move", "--cancel", "--exception"} else None
