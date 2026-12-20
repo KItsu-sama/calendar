@@ -12,7 +12,6 @@ from .models import (
     CalendarException,
     ExceptionAction,
     Flexibility,
-    Priority,
     RecurrenceType,
     TimeWindow,
 )
