@@ -112,7 +112,13 @@ def _without_instance_exceptions(state: CalendarState, rule_id: str, target: dat
 
 
 def is_protected(rule: ActivityRule) -> bool:
-    return rule.flexibility == Flexibility.FIXED or rule.priority == Priority.CRITICAL
+    """Whether the rule is immovable by automatic schedule resolution.
+
+    Priority describes importance; flexibility describes whether an activity
+    may move. A CRITICAL flexible activity remains movable, but should still be
+    considered important by scheduling policy.
+    """
+    return rule.flexibility == Flexibility.FIXED
 
 
 def _validate_rule_constraints(rule: ActivityRule, start: datetime, end: datetime) -> None:
@@ -146,8 +152,8 @@ def _validate_reschedule(
             not rule.move_options or day_code_for(start.date()) not in rule.move_options.preferred_days
         ):
             raise OperationError(f"'{rule.id}' cannot move to {day_code_for(start.date())}.")
-        if rule.flexibility == Flexibility.FLEXIBLE:
-            raise OperationError(f"Flexible activity '{rule.id}' cannot move to another day.")
+        # FLEXIBLE activities may move across dates. Their destination is still
+        # checked against allowed_days, allowed_windows, and deadline below.
     _validate_rule_constraints(rule, start, end)
 
 
@@ -245,10 +251,10 @@ def _apply_one_change(state: CalendarState, change: dict, source_date: date) -> 
         raise OperationError(f"Unsupported schedule-change action '{action}'.")
     rule = state.require_rule(str(activity_id))
     original = _interval_on(state, rule.id, source_date)
-    if is_protected(rule):
+    if is_protected(rule) and action != "REMOVE":
         raise OperationError(
-            f"Resolution cannot alter protected activity '{rule.id}' "
-            f"({rule.flexibility.value}/{rule.priority.value})."
+            f"Fixed activity '{rule.id}' cannot be moved or rescheduled; "
+            "cancel its occurrence or remove the rule explicitly."
         )
     if action == "REMOVE":
         if change.get("new_start") is not None or change.get("new_end") is not None:
@@ -366,7 +372,12 @@ def change_activity(
     reference_date: date,
     target_date: Optional[date] = None,
 ) -> OperationResult:
-    state.require_rule(updated_rule.id)
+    current_rule = state.require_rule(updated_rule.id)
+    if current_rule.flexibility == Flexibility.FIXED:
+        raise OperationError(
+            f"Fixed activity '{updated_rule.id}' cannot be edited in place; "
+            "remove it and add a replacement rule."
+        )
     base = state.copy()
     base.remove_rule(updated_rule.id)
     effective_date = (
@@ -412,6 +423,12 @@ def create_exception(
         )
         assert_no_overlaps(base, [source_date])
         return _result(base, "CANCELLED", "CANCEL", activity_id)
+
+    if rule.flexibility == Flexibility.FIXED:
+        raise OperationError(
+            f"Fixed activity '{activity_id}' cannot be moved or modified; "
+            "only cancellation is allowed."
+        )
 
     target_date = new_date or source_date
     window = _effective_window(rule, source_date, new_time)
