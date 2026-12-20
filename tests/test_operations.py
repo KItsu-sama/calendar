@@ -55,15 +55,10 @@ def test_move_math_to_saturday_recalculates_schedule():
     ]
 
 
-def test_change_school_recalculates_free_time():
+def test_fixed_activity_cannot_be_edited_in_place():
     updated = parse_command("cal --fixed school --daily --time 07:30-12:00", REF)
-    result = change_activity(_state(), updated, REF, REF)
-    free = result.state.resolver().free_time_for_day(REF)
-    assert [(item.start.strftime("%H:%M"), item.end.strftime("%H:%M")) for item in free] == [
-        ("00:00", "07:30"),
-        ("12:00", "13:00"),
-        ("14:00", "00:00"),
-    ]
+    with pytest.raises(OperationError, match="cannot be edited in place"):
+        change_activity(_state(), updated, REF, REF)
 
 
 def test_cancel_and_remove_recalculate_state():
