@@ -55,15 +55,10 @@ def test_move_math_to_saturday_recalculates_schedule():
     ]
 
 
-def test_change_school_recalculates_free_time():
+def test_fixed_activity_cannot_be_edited_in_place():
     updated = parse_command("cal --fixed school --daily --time 07:30-12:00", REF)
-    result = change_activity(_state(), updated, REF, REF)
-    free = result.state.resolver().free_time_for_day(REF)
-    assert [(item.start.strftime("%H:%M"), item.end.strftime("%H:%M")) for item in free] == [
-        ("00:00", "07:30"),
-        ("12:00", "13:00"),
-        ("14:00", "00:00"),
-    ]
+    with pytest.raises(OperationError, match="cannot be edited in place"):
+        change_activity(_state(), updated, REF, REF)
 
 
 def test_cancel_and_remove_recalculate_state():
@@ -74,7 +69,7 @@ def test_cancel_and_remove_recalculate_state():
     assert removed.state.resolver().free_time_for_day(REF)
 
 
-def test_critical_activity_escalates_even_when_flexible():
+def test_critical_priority_does_not_make_flexible_activity_immovable():
     state = CalendarState()
     critical = parse_command(
         "cal --todo critical-task --wed --time 10:00-11:00 --priority critical", REF
@@ -83,20 +78,63 @@ def test_critical_activity_escalates_even_when_flexible():
     assert critical.flexibility == Flexibility.FLEXIBLE
     incoming = parse_command("cal --fixed meeting --wed --time 10:30-11:30", REF)
     result = resolve_conflict_locally(state.resolver(), incoming, WED)
-    assert result.status == "REQUIRES_AI"
-    assert "CRITICAL" in result.reason
+    assert result.status == "SOLVED_LOCALLY"
+    assert len(result.changes) == 1
+    assert result.changes[0].activity_id == "critical-task"
+    assert result.changes[0].new_start.strftime("%H:%M") == "11:30"
 
 
-def test_resolution_change_cannot_remove_fixed_activity():
+def test_fixed_occurrence_can_be_removed_without_deleting_the_rule():
+    state = _state()
     change = {
         "activity_id": "school",
         "action": "REMOVE",
         "new_start": None,
         "new_end": None,
-        "reasoning": "invalid",
+        "reasoning": "explicit cancellation",
     }
-    with pytest.raises(OperationError, match="protected"):
-        apply_schedule_changes(_state(), [change], REF)
+    updated = apply_schedule_changes(state, [change], REF)
+    assert "school" not in [
+        item.activity_id for item in updated.resolver().build_actual_schedule(REF, REF)
+    ]
+    next_day = REF.replace(day=22)
+    assert "school" in [
+        item.activity_id for item in updated.resolver().build_actual_schedule(next_day, next_day)
+    ]
+
+
+def test_fixed_occurrence_cannot_be_moved_or_modified():
+    state = _state()
+    move = {
+        "activity_id": "school",
+        "action": "MOVE",
+        "new_start": "2026-09-22 07:00",
+        "new_end": "2026-09-22 11:30",
+        "reasoning": "invalid move",
+    }
+    with pytest.raises(OperationError, match="Fixed activity"):
+        apply_schedule_changes(state, [move], REF)
+
+
+def test_flexible_activity_can_move_to_another_day():
+    state = CalendarState()
+    flexible = parse_command(
+        "cal --todo homework --wed --time 10:00-11:00", REF
+    )
+    state.add_rule(flexible)
+    change = {
+        "activity_id": "homework",
+        "action": "RESCHEDULE",
+        "new_start": "2026-09-24 10:00",
+        "new_end": "2026-09-24 11:00",
+        "reasoning": "move to Thursday",
+    }
+    updated = apply_schedule_changes(state, [change], WED)
+    thursday = date(2026, 9, 24)
+    assert any(
+        item.activity_id == "homework"
+        for item in updated.resolver().build_actual_schedule(thursday, thursday)
+    )
 
 
 def test_complex_add_requires_ai_without_mutating_input():

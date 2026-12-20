@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import List, Optional
 
-from ..core.models import ActivityRule, Flexibility, Priority
+from ..core.models import ActivityRule, Flexibility
 from ..core.resolver import Interval, ScheduleResolver, day_code_for, next_occurrence
 
 
@@ -178,12 +178,12 @@ def resolve_conflict_locally(resolver: ScheduleResolver, new_rule: ActivityRule,
         (
             item
             for item in conflicts
-            if item.flexibility == Flexibility.FIXED or item.priority == Priority.CRITICAL.value
+            if item.flexibility == Flexibility.FIXED
         ),
         None,
     )
     if protected_conflict is not None:
-        protection = "FIXED" if protected_conflict.flexibility == Flexibility.FIXED else "CRITICAL"
+        protection = "FIXED"
         return LocalSolveResult(
             status="REQUIRES_AI",
             conflicts=conflicts,
