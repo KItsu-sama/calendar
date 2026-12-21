@@ -8,7 +8,7 @@ from datetime import date
 from pathlib import Path
 
 from ..core.models import ActivityRule
-from ..core.parser import parse_batch_schedule
+from ..cli.parser import parse_batch_schedule
 from ..core.storage import CalendarState, StorageError
 
 

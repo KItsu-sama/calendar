@@ -20,7 +20,7 @@ from ..core.models import (
     validate_activity_rule,
     validate_calendar_exception,
 )
-from ..core.parser import (
+from ..cli.parser import (
     parse_command,
     parse_day_date,
     parse_dm_date,

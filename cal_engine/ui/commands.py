@@ -48,7 +48,7 @@ from ..core.operations import (
     preview_activity,
     remove_activity,
 )
-from ..core.parser import CommandParseError, parse_day_date, parse_time_range
+from ..cli.parser import CommandParseError, parse_day_date, parse_time_range
 from ..core.storage import CalendarState, StorageError
 from ..groups.group_schedule import is_generated_rule_id
 
