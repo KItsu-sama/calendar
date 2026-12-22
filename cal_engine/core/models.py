@@ -351,3 +351,29 @@ def validate_activity_rule(rule: ActivityRule) -> None:
 def validate_calendar_exception(exc: CalendarException) -> None:
     """Raises jsonschema.ValidationError if the exception doesn't match the schema."""
     _jsonschema_validate(instance=exc.to_dict(), schema=CALENDAR_EXCEPTION_SCHEMA)
+
+
+def day_code_for(d: date) -> str:
+    """Return the day code (0=Monday, 6=Sunday) for a given date."""
+    return str((d.weekday() + 1) % 7)
+
+
+def next_occurrence(from_date: date, day_code: str, include_from_date: bool = True) -> date:
+    """Return the next date matching the given day code.
+    
+    day_code: string digit 0-6 where 0=Monday, 6=Sunday
+    """
+    target = int(day_code)
+    # weekday() returns 0=Monday, 6=Sunday
+    # We want: target 0=Monday, 6=Sunday
+    # Convert: (weekday + 1) % 7 gives 0=Monday, 6=Sunday
+    # So to go from day_code to weekday: weekday = (int(day_code) - 1) % 7
+    # Actually, let's just use the standard Python weekday()
+    # day_code 0 = Monday -> weekday 0
+    # day_code 6 = Sunday -> weekday 6
+    # So day_code == weekday directly
+    current_weekday = from_date.weekday()
+    days_ahead = (target - current_weekday) % 7
+    if days_ahead == 0 and not include_from_date:
+        days_ahead = 7
+    return from_date + __import__('datetime').timedelta(days=days_ahead)

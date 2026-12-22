@@ -26,8 +26,14 @@ python main.py --load calendar.json schedule show --start 2026-12-21 --end 2026-
 python main.py --load calendar.json schedule generate
 python main.py --load calendar.json analyze conflicts
 python main.py --load calendar.json analyze quota
-python main.py --load calendar.json --save calendar.json rule add --json '<activity JSON>'
+python main.py --load calendar.json activity list
+python main.py --load calendar.json --save calendar.json activity add --json '<activity JSON>'
+python main.py --load calendar.json --save calendar.json activity edit --id '<activity ID>' --json '<activity JSON>'
+python main.py --load calendar.json --save calendar.json activity remove --id '<activity ID>'
+python main.py --load calendar.json exception list
 python main.py --load calendar.json --save calendar.json exception add --json '<exception JSON>'
+python main.py --load calendar.json --save calendar.json exception remove --id '<exception ID>'
+python main.py --load calendar.json schedule generate --start 2026-12-21 --end 2026-12-27
 ```
 
 The v2 JSON schema is defined by `cal_engine/core/models.py`.

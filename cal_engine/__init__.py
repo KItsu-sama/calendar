@@ -18,61 +18,6 @@ from .core.models import (
     validate_calendar_exception,
 )
 from .core.parser import parse_command, CommandParseError
-from .core.resolver import ScheduleResolver, Interval
-from .conflict.conflict import (
-    find_overlapping_intervals,
-    resolve_conflict_locally,
-    LocalSolveResult,
-    ProposedChange,
-)
-from .conflict.ai_escalation import (
-    build_conflict_prompt,
-    parse_llm_response,
-    escalate_to_ai,
-    LLMClient,
-    MockLLMClient,
-    AIEscalationResult,
-    LLMResponseError,
-    AI_RESPONSE_SCHEMA,
-)
-from .core.models import (
-    ACTIVITY_RULE_SCHEMA,
-    CALENDAR_EXCEPTION_SCHEMA,
-    activity_rule_from_dict,
-    calendar_exception_from_dict,
-)
-from .core.parser import parse_day_date, parse_dm_date, parse_time_range
-from .core.storage import CalendarState, StorageError
-from .core.operations import (
-    OperationError,
-    OperationResult,
-    add_activity,
-    apply_schedule_changes,
-    change_activity,
-    create_exception,
-    first_occurrence,
-    preview_activity,
-    remove_activity,
-)
-from .core.transactions import (
-    TransactionError,
-    TransactionLog,
-    TransactionRecord,
-    canonical_json,
-    digest_schedule_state,
-    digest_state,
-    schedule_state_snapshot,
-)
-from .conflict.resolution import ResolutionEngine, ResolutionError, ResolutionOutcome
-from .core.transactional_persistence import (
-    CoordinatedStore,
-    FileVersion,
-    PersistenceError,
-    RecoveryError,
-    TransactionError,
-    TransactionRecord,
-    ValidationError,
-)
 from .core.domain import (
     Activity as V2Activity,
     ActivityException as V2ActivityException,
@@ -99,14 +44,47 @@ from .core.domain import (
     calendar_document_from_dict,
     validate_calendar_document,
 )
-from .core.v2_storage import (
-    CalendarState as V2CalendarState,
-    StorageError as V2StorageError,
+from .core.storage import (
+    CalendarState,
+    StorageError,
 )
 from .core.v2_resolver import (
     Interval as V2Interval,
     ScheduleResolver as V2ScheduleResolver,
     recurrence_dates,
+)
+from .conflict.conflict import (
+    find_overlapping_intervals,
+    resolve_conflict_locally,
+    LocalSolveResult,
+    ProposedChange,
+)
+from .conflict.ai_escalation import (
+    build_conflict_prompt,
+    parse_llm_response,
+    escalate_to_ai,
+    LLMClient,
+    MockLLMClient,
+    AIEscalationResult,
+    LLMResponseError,
+    AI_RESPONSE_SCHEMA,
+)
+from .core.models import (
+    ACTIVITY_RULE_SCHEMA,
+    CALENDAR_EXCEPTION_SCHEMA,
+    activity_rule_from_dict,
+    calendar_exception_from_dict,
+)
+from .core.parser import parse_day_date, parse_dm_date, parse_time_range
+from .conflict.resolution import ResolutionEngine, ResolutionError, ResolutionOutcome
+from .core.transactional_persistence import (
+    CoordinatedStore,
+    FileVersion,
+    PersistenceError,
+    RecoveryError,
+    TransactionError,
+    TransactionRecord,
+    ValidationError,
 )
 from .core.scheduler import (
     Feasibility,
@@ -205,8 +183,7 @@ __all__ = [
     "TimeInterval",
     "calendar_document_from_dict",
     "validate_calendar_document",
-    "V2CalendarState",
-    "V2StorageError",
+
     "V2Interval",
     "V2ScheduleResolver",
     "recurrence_dates",

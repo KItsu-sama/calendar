@@ -25,7 +25,8 @@ from datetime import date, datetime, timedelta
 from typing import List, Optional
 
 from ..core.models import ActivityRule, Flexibility
-from ..core.resolver import Interval, ScheduleResolver, day_code_for, next_occurrence
+from ..core.v2_resolver import Interval, ScheduleResolver
+from ..core.models import day_code_for, next_occurrence
 
 
 def find_overlapping_intervals(schedule: List[Interval], start: datetime, end: datetime) -> List[Interval]:

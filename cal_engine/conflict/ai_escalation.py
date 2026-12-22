@@ -20,7 +20,7 @@ from jsonschema.exceptions import ValidationError as _SchemaValidationError
 
 from .conflict import LocalSolveResult
 from ..core.models import ActivityRule
-from ..core.resolver import Interval, ScheduleResolver
+from ..core.v2_resolver import Interval, ScheduleResolver
 
 # ---------------------------------------------------------------------------
 # 1. Prompt construction

@@ -54,6 +54,12 @@ class CalendarState:
             None,
         )
 
+    def get_exception(self, exception_id: str) -> ActivityException | None:
+        return next(
+            (item for item in self.exceptions if item.id == exception_id),
+            None,
+        )
+
     def require_activity(self, activity_id: str) -> Activity:
         activity = self.get_activity(activity_id)
         if activity is None:
@@ -69,8 +75,26 @@ class CalendarState:
         CalendarState(candidate)
         self.document = candidate
 
-    def remove_activity(self, activity_id: str) -> None:
-        self.require_activity(activity_id)
+    def replace_activity(self, activity_id: str, activity: Activity) -> Activity:
+        previous = self.require_activity(activity_id)
+        if activity.id != activity_id:
+            raise StorageError(
+                f"Activity '{activity_id}' cannot be edited with a different ID."
+            )
+        candidate = CalendarDocument(
+            activities=[
+                activity if item.id == activity_id else item
+                for item in self.activities
+            ],
+            exceptions=list(self.exceptions),
+            relationships=list(self.relationships),
+        )
+        CalendarState(candidate)
+        self.document = candidate
+        return previous
+
+    def remove_activity(self, activity_id: str) -> Activity:
+        activity = self.require_activity(activity_id)
         candidate = CalendarDocument(
             activities=[item for item in self.activities if item.id != activity_id],
             exceptions=[
@@ -86,6 +110,7 @@ class CalendarState:
         )
         CalendarState(candidate)
         self.document = candidate
+        return activity
 
     def add_exception(self, exception: ActivityException) -> None:
         candidate = CalendarDocument(
@@ -95,6 +120,21 @@ class CalendarState:
         )
         CalendarState(candidate)
         self.document = candidate
+
+    def remove_exception(self, exception_id: str) -> ActivityException:
+        exception = self.get_exception(exception_id)
+        if exception is None:
+            raise StorageError(f"Unknown exception '{exception_id}'.")
+        candidate = CalendarDocument(
+            activities=list(self.activities),
+            exceptions=[
+                item for item in self.exceptions if item.id != exception_id
+            ],
+            relationships=list(self.relationships),
+        )
+        CalendarState(candidate)
+        self.document = candidate
+        return exception
 
     def add_relationship(self, relationship: Relationship) -> None:
         candidate = CalendarDocument(

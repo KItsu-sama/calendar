@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .arguments import _v2_command_index, _v2_parser
+from .arguments import MUTATION_SUBCOMMANDS, _v2_command_index, _v2_parser
 from .errors import CLIError
 from .mutations import _run_v2_mutation
 from .output import _print_json_error
@@ -17,9 +17,8 @@ def _run_v2(argv: list[str]) -> int:
         return int(error.code or 0)
 
     try:
-        if args.command == "rule" and getattr(args, "rule_command", None) == "add":
-            return _run_v2_mutation(args)
-        if args.command == "exception":
+        sub_command = getattr(args, f"{args.command}_command", None)
+        if (args.command, sub_command) in MUTATION_SUBCOMMANDS:
             return _run_v2_mutation(args)
         return _run_v2_query(args)
     except (KeyError, TypeError, ValueError) as error:
@@ -28,7 +27,17 @@ def _run_v2(argv: list[str]) -> int:
 
 
 def _execute_command(argv: list[str]) -> int:
+    if "--gui" in argv:
+        from ..ui.unified_gui import main as gui_main
+
+        gui_main()
+        return 0
+
     if _v2_command_index(argv) is not None:
         return _run_v2(argv)
 
-    raise CLIError("No v2 command given. Use: data, rule, exception, schedule, or analyze.")
+    raise CLIError(
+        "No v2 command given. Use: data, activity, rule, exception, schedule, "
+        "analyze, time, assistant, automation, debug, or test. "
+        "Add --gui to open the desktop calendar."
+    )
