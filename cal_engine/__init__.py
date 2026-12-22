@@ -17,7 +17,7 @@ from .core.models import (
     validate_activity_rule,
     validate_calendar_exception,
 )
-from .core.parser import parse_command, CommandParseError
+from .cli.parser import parse_command, CommandParseError
 from .core.domain import (
     Activity as V2Activity,
     ActivityException as V2ActivityException,
@@ -48,7 +48,7 @@ from .core.storage import (
     CalendarState,
     StorageError,
 )
-from .core.v2_resolver import (
+from .core.resolver import (
     Interval as V2Interval,
     ScheduleResolver as V2ScheduleResolver,
     recurrence_dates,
@@ -75,7 +75,7 @@ from .core.models import (
     activity_rule_from_dict,
     calendar_exception_from_dict,
 )
-from .core.parser import parse_day_date, parse_dm_date, parse_time_range
+from .cli.parser import parse_day_date, parse_dm_date, parse_time_range
 from .conflict.resolution import ResolutionEngine, ResolutionError, ResolutionOutcome
 from .core.transactional_persistence import (
     CoordinatedStore,

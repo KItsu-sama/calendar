@@ -28,7 +28,7 @@ from ..core.automation import AutomationState
 from ..core.domain import AtEvent, DueEvent, FixedActivity, FlexibleActivity
 from ..debuger.context import DiagnosticContext, diagnostic_context
 from ..core.scheduler import allocate_flexible, fixed_conflicts
-from ..core.v2_resolver import ScheduleResolver, recurrence_dates
+from ..core.resolver import ScheduleResolver, recurrence_dates
 from ..core.storage import StorageError
 from .arguments import _v2_load, _v2_parse_date, _v2_parse_json
 from .output import _print_json

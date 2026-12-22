@@ -3,13 +3,29 @@
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..core.automation import AutomationState
-from ..core.domain import ActivityStatus, activity_from_dict, exception_from_dict
-from ..core.storage import CalendarState as LegacyCalendarState
-from ..core.storage import StorageError
+from ..core.domain import (
+    ActivityStatus,
+    Priority as V2Priority,
+    RecurrenceRule,
+    RecurrenceType,
+    activity_from_dict,
+    exception_from_dict,
+)
+from ..core.models import (
+    ActivityRule,
+    CalendarException,
+    RecurrenceType as LegacyRecurrenceType,
+)
+from ..core.models import (
+    activity_rule_from_dict,
+    calendar_exception_from_dict,
+)
 from .arguments import _v2_load, _v2_parse_json, _v2_save
 from .output import _print_json
 
@@ -99,7 +115,7 @@ def _run_v2_mutation(args: argparse.Namespace) -> int:
             raise ValueError("data migrate requires --load.")
         if not args.save:
             raise ValueError("data migrate requires --save.")
-        legacy = LegacyCalendarState.load(args.load)
+        legacy = _LegacyCalendarState.load(args.load)
         document = _migrate_legacy(legacy)
         from ..core.storage import CalendarState
 
@@ -159,16 +175,14 @@ def _toggle_automation(args: argparse.Namespace, enabled: bool) -> int:
     return 0
 
 
-def _recurrence_to_v2(rule) -> object:
-    from ..core.domain import RecurrenceRule, RecurrenceType
-
-    legacy_type = RecurrenceType(rule.recurrence.type)
-    if legacy_type == RecurrenceType.NONE:
-        v2_type = "once"
-    elif legacy_type == RecurrenceType.DAILY:
-        v2_type = "daily"
+def _recurrence_to_v2(rule: ActivityRule) -> RecurrenceRule:
+    legacy_type = LegacyRecurrenceType(rule.recurrence.type)
+    if legacy_type == LegacyRecurrenceType.NONE:
+        v2_type = RecurrenceType.ONCE
+    elif legacy_type == LegacyRecurrenceType.DAILY:
+        v2_type = RecurrenceType.DAILY
     else:
-        v2_type = "weekly"
+        v2_type = RecurrenceType.WEEKLY
     return RecurrenceRule(
         type=v2_type,
         start_date=rule.recurrence.valid_from,
@@ -177,7 +191,38 @@ def _recurrence_to_v2(rule) -> object:
     )
 
 
-def _migrate_legacy(legacy: LegacyCalendarState):
+@dataclass
+class _LegacyCalendarState:
+    rules: list[ActivityRule]
+    exceptions: list[CalendarException]
+
+    @classmethod
+    def load(cls, path: str | Path) -> "_LegacyCalendarState":
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise ValueError(f"Could not load legacy calendar '{path}': {error}") from None
+
+        if not isinstance(data, dict):
+            raise ValueError("Legacy calendar state must be a JSON object.")
+        if data.get("version") != 1:
+            raise ValueError("Legacy calendar state must use version 1.")
+        rules = data.get("rules")
+        exceptions = data.get("exceptions")
+        if not isinstance(rules, list) or not isinstance(exceptions, list):
+            raise ValueError("Legacy calendar state requires rules and exceptions arrays.")
+        try:
+            return cls(
+                rules=[activity_rule_from_dict(item) for item in rules],
+                exceptions=[
+                    calendar_exception_from_dict(item) for item in exceptions
+                ],
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"Invalid legacy calendar state: {error}") from None
+
+
+def _migrate_legacy(legacy: _LegacyCalendarState):
     """Best-effort migration of a v1 (rule-based) calendar to a v2 document."""
     from ..core.domain import (
         ActivityStatus,
@@ -206,7 +251,7 @@ def _migrate_legacy(legacy: LegacyCalendarState):
             base_metadata["deadline"] = tc.deadline
         if tc.allowed_days:
             base_metadata["allowed_days"] = list(tc.allowed_days)
-        if tc.move_options and rule.move_options.preferred_days:
+        if rule.move_options and rule.move_options.preferred_days:
             base_metadata["preferred_days"] = list(rule.move_options.preferred_days)
 
         if rule.flexibility.value == "FIXED":
@@ -246,7 +291,7 @@ def _migrate_legacy(legacy: LegacyCalendarState):
                             for window in tc.allowed_windows
                         ],
                     ),
-                    priority=rule.priority.value,
+                    priority=V2Priority(rule.priority.value.lower()),
                     required=rule.flexibility.value != "OPTIONAL",
                     status=ActivityStatus.ACTIVE,
                     metadata=dict(base_metadata),
@@ -308,7 +353,7 @@ def _updated_rule(rule, args, reference):
         TimeConstraints,
         TimeWindow,
     )
-    from ..core.parser import parse_time_range
+    from .parser import parse_time_range
 
     updated = copy.deepcopy(rule)
     if args.time:

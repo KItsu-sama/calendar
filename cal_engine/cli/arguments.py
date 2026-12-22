@@ -311,7 +311,7 @@ def _v2_parse_date(value: str) -> date:
 # the old CLI arguments module. They wrap the core parser so the GUI
 # keeps working unchanged alongside the v2 CLI.
 
-from ..core.parser import parse_command as _core_parse_command, parse_day_date as _core_parse_day_date
+from .parser import parse_command as _core_parse_command, parse_day_date as _core_parse_day_date
 from ..core.models import ActivityRule
 
 

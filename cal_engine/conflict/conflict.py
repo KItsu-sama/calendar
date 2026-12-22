@@ -25,7 +25,7 @@ from datetime import date, datetime, timedelta
 from typing import List, Optional
 
 from ..core.models import ActivityRule, Flexibility
-from ..core.v2_resolver import Interval, ScheduleResolver
+from ..core.resolver import Interval, ScheduleResolver
 from ..core.models import day_code_for, next_occurrence
 
 

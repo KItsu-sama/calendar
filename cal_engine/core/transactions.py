@@ -10,7 +10,7 @@ from typing import Optional
 
 from jsonschema import validate as _jsonschema_validate
 
-from .v2_resolver import ScheduleResolver
+from .resolver import ScheduleResolver
 
 _SHA256_PATTERN = r"^[0-9a-f]{64}$"
 _TIMESTAMP_PATTERN = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"

@@ -10,7 +10,7 @@ from .domain import (
     FlexibleActivity,
     QuotaPeriod,
 )
-from .v2_resolver import Interval
+from .resolver import Interval
 
 
 @dataclass

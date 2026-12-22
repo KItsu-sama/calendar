@@ -21,7 +21,7 @@ from typing import Any
 
 from .domain import AtEvent, DueEvent, FlexibleActivity
 from .scheduler import allocate_flexible, fixed_conflicts
-from .v2_resolver import Interval, ScheduleResolver
+from .resolver import Interval, ScheduleResolver
 
 
 @dataclass

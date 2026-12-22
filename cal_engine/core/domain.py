@@ -51,6 +51,7 @@ class RecurrenceType(str, Enum):
     WEEKLY = "weekly"
     MONTHLY = "monthly"
     YEARLY = "yearly"
+    NONE = "none"  # For fixed activities that do not recur
 
 
 class OccurrenceAction(str, Enum):
@@ -166,17 +167,19 @@ class FixedActivity:
     date: Optional[str] = None
     recurrence: Optional[RecurrenceRule] = None
     status: ActivityStatus = ActivityStatus.ACTIVE
+    priority: Priority = Priority.NORMAL
     metadata: dict[str, Any] = field(default_factory=dict)
     type: ActivityType = field(default=ActivityType.FIXED, init=False)
 
     def to_dict(self) -> dict:
-        data = {
+        data: dict[str, Any] = {
             "id": self.id,
             "name": self.name,
             "type": self.type.value,
             "start_time": self.start_time,
             "end_time": self.end_time,
             "status": self.status.value,
+            "priority": self.priority.value,
         }
         if self.date:
             data["date"] = self.date
@@ -286,7 +289,7 @@ class ActivityException:
     type: ActivityType = field(default=ActivityType.EXCEPTION, init=False)
 
     def to_dict(self) -> dict:
-        data = {
+        data: dict[str, Any] = {
             "id": self.id,
             "type": self.type.value,
             "target_activity_id": self.target_activity_id,
@@ -555,7 +558,7 @@ def validate_calendar_document(document: CalendarDocument) -> None:
                 )
         elif target.recurrence:
             from datetime import date
-            from .v2_resolver import recurrence_dates
+            from .resolver import recurrence_dates
 
             occurrence = date.fromisoformat(item.occurrence_date)
             matches = recurrence_dates(

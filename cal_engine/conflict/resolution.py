@@ -19,7 +19,7 @@ from ..core.operations import (
     is_protected,
     proposed_change_to_dict,
 )
-from ..core.parser import parse_command
+from ..cli.parser import parse_command
 from ..core.storage import CalendarState
 from ..core.transactions import (
     TransactionError,

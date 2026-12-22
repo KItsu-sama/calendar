@@ -6,7 +6,7 @@ import json
 import sys
 
 
-def _print_json(value: dict) -> None:
+def _print_json(value: object) -> None:
     print(json.dumps(value, indent=2))
 
 

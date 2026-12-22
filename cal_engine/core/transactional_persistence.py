@@ -425,6 +425,8 @@ class CoordinatedStore:
             raise TypeError("stage_calendar_state expects a CalendarState instance")
 
         def _validate_calendar(data: object) -> None:
+            if not isinstance(data, dict):
+                raise ValidationError("Calendar state must be a JSON object.")
             try:
                 CalendarState.from_dict(data)
             except StorageError as error:
