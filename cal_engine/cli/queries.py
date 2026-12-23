@@ -43,6 +43,8 @@ def _run_v2_query(args: argparse.Namespace) -> int:
         return _run_activity_query(args)
     if args.command == "rule":
         return _run_rule_query(args)
+    if args.command == "constraint":
+        return _run_constraint_query(args)
     if args.command == "exception":
         return _run_exception_query(args)
     if args.command == "schedule":
@@ -51,6 +53,10 @@ def _run_v2_query(args: argparse.Namespace) -> int:
         return _run_analyze_query(args)
     if args.command == "time":
         return _run_time_query(args)
+    if args.command == "task":
+        return _run_task_query(args)
+    if args.command == "project":
+        return _run_project_query(args)
     if args.command == "assistant":
         return _run_assistant_query(args)
     if args.command == "automation":
@@ -152,6 +158,18 @@ def _run_activity_query(args: argparse.Namespace) -> int:
         _print_json(activity.to_dict())
         return 0
 
+    #NOTE Future activity commands (see command.txt):
+    #   move   — Explicitly move an activity
+    #   copy   — Duplicate an activity
+    #   split  — Divide an activity into sessions
+    #   merge  — Combine compatible activities
+    #   cancel — Preserve the activity record but mark it cancelled
+    #   history— Track changes
+    #
+    # Design consideration — remove / cancel / complete must differ:
+    #   remove:   Delete an activity from the calendar.
+    #   cancel:   Preserve the activity record but mark it cancelled.
+    #   complete: Record successful completion.
     raise ValueError(f"Unknown v2 command: activity {args.activity_command}")
 
 
@@ -1033,6 +1051,53 @@ def _run_test_query(args: argparse.Namespace) -> int:
         return 0
 
     raise ValueError(f"Unknown v2 command: test {args.test_command}")
+
+
+# -------------------------------------------------------------- constraint queries (future)
+def _run_constraint_query(args: argparse.Namespace) -> int:
+    #NOTE Future: constraint list/check/explain — conditions scheduling must respect (see command.txt)
+    state = _v2_load(args)
+    if args.constraint_command == "list":
+        _print_json({"constraints": [], "note": "constraint command not yet implemented"})
+        return 0
+    if args.constraint_command == "check":
+        start, end = _window(args)
+        _print_json(
+            {
+                "window": {"start": start.isoformat(), "end": end.isoformat()},
+                "constraints_checked": [],
+                "note": "constraint check not yet implemented",
+            }
+        )
+        return 0
+    if args.constraint_command == "explain":
+        _print_json(
+            {
+                "id": args.id,
+                "explanation": "constraint explain not yet implemented",
+                "note": "constraint command not yet implemented",
+            }
+        )
+        return 0
+    raise ValueError(f"Unknown v2 command: constraint {args.constraint_command}")
+
+
+# -------------------------------------------------------------- task queries (future)
+def _run_task_query(args: argparse.Namespace) -> int:
+    # Future: task add/edit/list/complete/defer/split/progress (see command.txt)
+    if args.task_command == "list":
+        _print_json({"tasks": [], "note": "task command not yet implemented"})
+        return 0
+    raise ValueError(f"Unknown v2 command: task {args.task_command}")
+
+
+# ------------------------------------------------------------ project queries (future)
+def _run_project_query(args: argparse.Namespace) -> int:
+    # Future: project add/list/status/progress (see command.txt)
+    if args.project_command == "list":
+        _print_json({"projects": [], "note": "project command not yet implemented"})
+        return 0
+    raise ValueError(f"Unknown v2 command: project {args.project_command}")
 
 
 # ── Legacy query-range compatibility shim for the desktop GUI ──

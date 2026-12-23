@@ -36,10 +36,17 @@ def schedule_state_snapshot(
     return {
         "version": 1,
         "window": {"start_date": start_date.isoformat(), "end_date": end_date.isoformat()},
-        "rules": sorted((rule.to_dict() for rule in resolver.rules), key=lambda item: item["id"]),
+        "rules": sorted(
+            (activity.to_dict() for activity in resolver.document.activities),
+            key=lambda item: item["id"],
+        ),
         "exceptions": sorted(
-            (exception.to_dict() for exception in resolver.exceptions),
-            key=lambda item: (item["rule_id"], item["target_date"], item["id"]),
+            (exception.to_dict() for exception in resolver.document.exceptions),
+            key=lambda item: (
+                item["target_activity_id"],
+                item["occurrence_date"],
+                item["id"],
+            ),
         ),
         "schedule": [item.to_dict() for item in resolver.build_actual_schedule(start_date, end_date)],
     }

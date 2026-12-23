@@ -8,7 +8,13 @@ from uuid import uuid4
 
 from .ai_escalation import AIEscalationResult, LLMClient, escalate_to_ai
 from .conflict import LocalSolveResult, resolve_conflict_locally
-from ..core.models import ActivityRule, CalendarException, activity_rule_from_dict
+from ..core.domain import (
+    Activity,
+    ActivityException,
+    FixedActivity,
+    FlexibleActivity,
+    activity_from_dict,
+)
 from ..core.operations import (
     OperationError,
     add_activity,
@@ -21,6 +27,7 @@ from ..core.operations import (
 )
 from ..cli.parser import parse_command
 from ..core.storage import CalendarState
+from ..core.resolver import ScheduleResolver
 from ..core.transactions import (
     TransactionError,
     TransactionLog,
@@ -86,14 +93,14 @@ class ResolutionEngine:
     def _materialize_ai(
         self,
         base: CalendarState,
-        rule: ActivityRule,
+        rule: Activity,
         target: date,
         ai_result: AIEscalationResult,
         skip_activity_ids: Optional[set[str]] = None,
     ) -> CalendarState:
         skipped = skip_activity_ids or set()
         for item in ai_result.parsed_response.get("unscheduled_items", []):
-            unscheduled = base.get_rule(str(item))
+            unscheduled = base.get_activity(str(item))
             if unscheduled is None:
                 raise OperationError(f"AI response unschedules unknown activity '{item}'.")
             if is_protected(unscheduled):
@@ -104,7 +111,7 @@ class ResolutionEngine:
             if change["activity_id"] not in skipped
         ]
         candidate = apply_schedule_changes(base, changes, target)
-        candidate.add_rule(rule)
+        candidate.add_activity(rule)
         assert_no_overlaps(candidate, [target] + _change_dates(changes))
         return candidate
 
@@ -114,34 +121,55 @@ class ResolutionEngine:
         raw_command: str,
         llm_client: Optional[LLMClient] = None,
         target_date: Optional[date] = None,
-        task_pool: Optional[List[ActivityRule]] = None,
+        task_pool: Optional[List[Activity]] = None,
     ) -> ResolutionOutcome:
         parsed = parse_command(raw_command, self.reference_date)
-        if isinstance(parsed, CalendarException):
-            raise ResolutionError("The transaction request must add an ActivityRule, not an exception.")
-        if has_concrete_time(parsed):
+        if isinstance(parsed, ActivityException):
+            raise ResolutionError(
+                "The transaction request must add an activity, not an exception."
+            )
+        if isinstance(parsed, FixedActivity):
             effective_date = first_occurrence(parsed, self.reference_date, target_date)
-            local = resolve_conflict_locally(self.calendar.resolver(), parsed, effective_date)
+            local = resolve_conflict_locally(
+                ScheduleResolver(self.calendar.document),
+                parsed,
+                effective_date,
+            )
         else:
             effective_date = target_date or self.reference_date
             local = LocalSolveResult(status="DIRECT_ADD")
 
         start, end = self._window(effective_date)
-        input_digest = digest_schedule_state(self.calendar.resolver(), start, end)
+        input_digest = digest_schedule_state(
+            ScheduleResolver(self.calendar.document),
+            start,
+            end,
+        )
         ai_result = None
         llm_interaction = None
         final_digest = None
 
         if local.status == "REQUIRES_AI":
+            if not isinstance(parsed, FixedActivity):
+                raise ResolutionError(
+                    "AI escalation requires a fixed activity."
+                )
             if llm_client is None:
                 raise ResolutionError(
                     "Conflict requires AI. Supply an LLM client or use the CLI generate-prompt command."
                 )
             pool = task_pool if task_pool is not None else [
-                item for item in self.calendar.rules if item.time_constraints.fixed_interval is None
+                item
+                for item in self.calendar.activities
+                if isinstance(item, FlexibleActivity)
             ]
             ai_result = escalate_to_ai(
-                self.calendar.resolver(), parsed, effective_date, local, llm_client, task_pool=pool
+                ScheduleResolver(self.calendar.document),
+                parsed,
+                effective_date,
+                local,
+                llm_client,
+                task_pool=pool,
             )
             candidate = self._materialize_ai(self.calendar, parsed, effective_date, ai_result)
             llm_interaction = {
@@ -154,7 +182,11 @@ class ResolutionEngine:
             candidate = add_activity(
                 self.calendar, parsed, self.reference_date, effective_date
             ).state
-            final_digest = digest_schedule_state(candidate.resolver(), start, end)
+            final_digest = digest_schedule_state(
+                ScheduleResolver(candidate.document),
+                start,
+                end,
+            )
             decision = "ACCEPT"
             self.calendar = candidate
 
@@ -198,7 +230,11 @@ class ResolutionEngine:
     def _verify_input(self, record: TransactionRecord) -> date:
         target = date.fromisoformat(record.new_change_request["target_date"])
         start, end = self._window(target)
-        current_digest = digest_schedule_state(self.calendar.resolver(), start, end)
+        current_digest = digest_schedule_state(
+            ScheduleResolver(self.calendar.document),
+            start,
+            end,
+        )
         if current_digest != record.input_state_digest:
             raise ResolutionError("Calendar changed after this transaction was proposed; review it again.")
         return target
@@ -223,7 +259,7 @@ class ResolutionEngine:
         if record.user_feedback["decision"] != "PENDING":
             raise ResolutionError(f"Transaction '{transaction_id}' is no longer pending.")
         target = self._verify_input(record)
-        rule = activity_rule_from_dict(record.new_change_request["parsed_object"])
+        rule = activity_from_dict(record.new_change_request["parsed_object"])
         ai_result = self._ai_result(record)
         candidate = self._materialize_ai(self.calendar, rule, target, ai_result)
         diffs = manual_diffs or []
@@ -239,7 +275,11 @@ class ResolutionEngine:
             assert_no_overlaps(candidate, [target] + _change_dates(diffs))
 
         start, end = self._window(target)
-        final_digest = digest_schedule_state(candidate.resolver(), start, end)
+        final_digest = digest_schedule_state(
+            ScheduleResolver(candidate.document),
+            start,
+            end,
+        )
         decision = "MODIFY" if diffs else "ACCEPT"
         feedback = {
             "decision": decision,

@@ -25,9 +25,13 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ..core.models import (
-    ActivityRule, CalendarException, Flexibility, Priority, Recurrence,
-    RecurrenceType, TimeConstraints, TimeWindow,
+from ..core.domain import (
+    ActivityException,
+    FixedActivity,
+    Priority,
+    RecurrenceRule,
+    RecurrenceType,
+    SchedulingPolicy,
 )
 from ..core.storage import CalendarState, StorageError
 
@@ -206,7 +210,7 @@ def _activity_merge_key(activity: dict[str, Any]) -> tuple:
         activity.get("valid_from"),
         activity.get("valid_until"),
         tuple(activity.get("except_days") or []),
-        activity.get("flexibility") or Flexibility.FIXED.value,
+        activity.get("flexibility") or SchedulingPolicy.FIXED.value,
     )
 
 
@@ -222,16 +226,13 @@ def _bare_exported_name(name: str) -> str:
     return _EXPORTED_NAME_SUFFIX.sub("", name)
 
 
-def _rule_fingerprint(rule: ActivityRule) -> tuple:
-    interval = rule.time_constraints.fixed_interval
-    start = interval.start_time if interval else ""
-    end = interval.end_time if interval else ""
+def _rule_fingerprint(rule: FixedActivity) -> tuple:
     return (
         _bare_exported_name(rule.name),
-        rule.flexibility.value,
+        rule.scheduling_policy.value,
         rule.priority.value,
-        start,
-        end,
+        rule.start_time,
+        rule.end_time,
         tuple(rule.group_ids),
     )
 
@@ -249,21 +250,24 @@ def _activity_rule(
     valid_until: str | None = None,
     except_days: list[str] | None = None,
     flexibility: str | None = None,
-) -> ActivityRule:
-    return ActivityRule(
+) -> FixedActivity:
+    return FixedActivity(
         id=rule_id,
         name=name,
-        flexibility=Flexibility(flexibility or Flexibility.FIXED.value),
-        priority=Priority(priority),
-        recurrence=Recurrence(
+        start_time=start,
+        end_time=end,
+        priority=Priority(priority.lower()),
+        recurrence=RecurrenceRule(
             type=RecurrenceType.WEEKLY,
-            days_of_week=_ordered_days(days),
+            weekdays=_ordered_days(days),
             except_days=list(except_days or []),
-            valid_from=valid_from,
-            valid_until=valid_until,
+            start_date=valid_from,
+            end_date=valid_until,
         ),
-        time_constraints=TimeConstraints(fixed_interval=TimeWindow(start, end)),
         group_ids=list(group_ids or []),
+        scheduling_policy=SchedulingPolicy(
+            (flexibility or SchedulingPolicy.FIXED.value).lower()
+        ),
     )
 
 
@@ -278,23 +282,27 @@ def _alias_ids(timetable_id: str, source_id: str, extra_days: list[str] | None =
     return aliases
 
 
-def build_timetable_rules(config: dict[str, Any]) -> tuple[list[ActivityRule], dict[str, str]]:
+def build_timetable_rules(config: dict[str, Any]) -> tuple[list[FixedActivity], dict[str, str]]:
     """Compile timetable slots/breaks into weekly rules and an old-ID → new-ID map.
 
     Slots that share identity, name, times, priority, groups and validity are
     one WEEKLY rule with every matching weekday. Different times never merge.
     Rule IDs are ``timetable__{timetable_id}__{canonical_activity_or_break_id}``.
     """
-    generated: list[ActivityRule] = []
+    generated: list[FixedActivity] = []
     aliases: dict[str, str] = {}
     seen: set[str] = set()
 
-    def _register(rule: ActivityRule, source_ids: list[str], timetable_id: str, day_suffixes: bool) -> None:
+    def _register(rule: FixedActivity, source_ids: list[str], timetable_id: str, day_suffixes: bool) -> None:
         if rule.id in seen:
             raise StorageError(f"Generated ID collision: {rule.id}")
         seen.add(rule.id)
         generated.append(rule)
-        extra = list(rule.recurrence.days_of_week) if day_suffixes else []
+        extra = (
+            list(rule.recurrence.weekdays)
+            if day_suffixes and rule.recurrence
+            else []
+        )
         for source_id in source_ids:
             for alias in _alias_ids(timetable_id, source_id, extra):
                 aliases.setdefault(alias, rule.id)
@@ -377,23 +385,23 @@ def lookup_generated_block(
 
 
 def _remap_exceptions(
-    exceptions: list[CalendarException],
+    exceptions: list[ActivityException],
     old_ids: set[str],
     id_map: dict[str, str],
-) -> list[CalendarException]:
-    kept: list[CalendarException] = []
+) -> list[ActivityException]:
+    kept: list[ActivityException] = []
     for item in exceptions:
-        if item.rule_id not in old_ids:
+        if item.target_activity_id not in old_ids:
             kept.append(item)
             continue
-        mapped = id_map.get(item.rule_id)
+        mapped = id_map.get(item.target_activity_id)
         if mapped is None:
             continue
-        if mapped == item.rule_id:
+        if mapped == item.target_activity_id:
             kept.append(item)
             continue
         updated = copy.deepcopy(item)
-        updated.rule_id = mapped
+        updated.target_activity_id = mapped
         kept.append(updated)
     return kept
 
@@ -407,7 +415,11 @@ def apply_timetables(config: dict[str, Any], state: CalendarState) -> int:
     """
     validate_config(config)
     generated, aliases = build_timetable_rules(config)
-    old_rules = [r for r in state.rules if is_generated_rule_id(r.id)]
+    old_rules = [
+        r
+        for r in state.activities
+        if is_generated_rule_id(r.id) and isinstance(r, FixedActivity)
+    ]
     old_ids = {r.id for r in old_rules}
 
     by_fingerprint: dict[tuple, list[str]] = {}
@@ -426,13 +438,23 @@ def apply_timetables(config: dict[str, Any], state: CalendarState) -> int:
             if len(matches) == 1:
                 id_map[old.id] = matches[0]
 
-    state.rules = [r for r in state.rules if r.id not in old_ids]
-    collisions = [r.id for r in generated if any(existing.id == r.id for existing in state.rules)]
+    state.document.activities = [
+        r for r in state.activities if r.id not in old_ids
+    ]
+    collisions = [
+        r.id
+        for r in generated
+        if any(existing.id == r.id for existing in state.activities)
+    ]
     if collisions:
         raise StorageError("Generated ID collision: " + ", ".join(collisions))
-    state.exceptions = _remap_exceptions(state.exceptions, old_ids, id_map)
-    state.rules.extend(generated)
-    state._validate()
+    state.document.exceptions = _remap_exceptions(
+        state.exceptions,
+        old_ids,
+        id_map,
+    )
+    state.document.activities.extend(generated)
+    state.validate()
     return len(generated)
 
 

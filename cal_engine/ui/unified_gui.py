@@ -24,18 +24,19 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 from typing import Any, Callable
 
-from ..core.models import (
-    ActivityRule,
-    ExceptionAction,
-    Flexibility,
+from ..core.domain import (
+    FixedActivity,
+    FlexibleActivity,
+    OccurrenceAction,
     Priority,
-    Recurrence,
+    RecurrenceRule,
     RecurrenceType,
-    TimeConstraints,
-    TimeWindow,
+    SchedulingPolicy,
+    TimeInterval,
 )
 from ..core.operations import conflicts_in_schedule, create_exception
 from ..core.storage import CalendarState
+from ..core.resolver import ScheduleResolver
 from ..core.transactional_persistence import CoordinatedStore
 from ..groups.group_schedule import (
     CONFIG_VERSION,
@@ -1265,9 +1266,11 @@ class UnifiedCalendarGUI:
         first = (result.text.splitlines() or [""])[0]
         if result.changed:
             new = result.state
+            if new is None:
+                return
 
             def mutate(_config, state):
-                state.rules, state.exceptions = new.rules, new.exceptions
+                state.document = new.document
 
             try:
                 self._commit(mutate, f"Command: {text}", timetables=False)
@@ -1376,7 +1379,7 @@ class UnifiedCalendarGUI:
         if timetables:
             validate_config(config)
             apply_timetables(config, state)
-        state._validate()
+        state.validate()
         self._write(config if timetables else None, state, what)
         self._undo.append((self.state, self.config))
         del self._undo[:-30]
@@ -1461,23 +1464,33 @@ class UnifiedCalendarGUI:
     # ── block collection ───────────────────────────────────────────────────
     def _collect(self, start: date, end: date) -> list[Block]:
         blocks: list[Block] = []
-        rules = {r.id: r for r in self.state.rules}
-        for item in self.state.resolver().build_actual_schedule(start, end):
+        rules = {r.id: r for r in self.state.activities}
+        for item in ScheduleResolver(self.state.document).build_actual_schedule(start, end):
             rule = rules.get(item.activity_id) if item.activity_id else None
             if rule is None:
-                rule = next((r for r in self.state.rules if r.name == item.name), None)
+                rule = next((r for r in self.state.activities if r.name == item.name), None)
             parsed = self._parse_generated(rule.id, weekday=DAYS[item.start.weekday()]) if rule else None
             if parsed:
                 tt, act, brk = parsed
                 if brk is not None:
                     continue
                 if act is not None:
+                    priority = (
+                        rule.priority.value
+                        if isinstance(rule, (FixedActivity, FlexibleActivity))
+                        else "NORMAL"
+                    )
                     blocks.append(Block("slot", item.start, item.end, act["name"],
-                                        act.get("priority") or rule.priority.value, rule, tt, act,
+                                        act.get("priority") or priority, rule, tt, act,
                                         int(act.get("period") or 0)))
                     continue
+            priority = (
+                rule.priority.value
+                if isinstance(rule, (FixedActivity, FlexibleActivity))
+                else "NORMAL"
+            )
             blocks.append(Block("custom", item.start, item.end, item.name,
-                                rule.priority.value if rule else "NORMAL", rule))
+                                priority, rule))
 
         day = start
         while day <= end:
@@ -2021,7 +2034,7 @@ class UnifiedCalendarGUI:
     def _draw_free_time(self, c: tk.Canvas, dates: list[date], gutter: float, colw: float, y_of):
         pal = _get_palette()
         S = self.S
-        resolver = self.state.resolver()
+        resolver = ScheduleResolver(self.state.document)
         schedule = resolver.build_actual_schedule(dates[0], dates[-1])
         lo = datetime.combine(dates[0], datetime.min.time())
         gaps = resolver.calculate_free_time(schedule, lo, lo + timedelta(days=7))
@@ -2145,8 +2158,11 @@ class UnifiedCalendarGUI:
 
     def _known_activities(self) -> dict[str, dict[str, Any]]:
         known: dict[str, dict[str, Any]] = {}
-        for rule in self.state.rules:
-            if not is_generated_rule_id(rule.id):
+        for rule in self.state.activities:
+            if (
+                not is_generated_rule_id(rule.id)
+                and isinstance(rule, (FixedActivity, FlexibleActivity))
+            ):
                 known.setdefault(rule.name, {"priority": rule.priority.value, "groups": []})
         for tt in self.config["timetables"]:
             for act in tt.get("activities", []):
@@ -2233,13 +2249,14 @@ class UnifiedCalendarGUI:
         self.ev_date.set(b.start.date().isoformat())
         self.ev_start.set(_clock(b.start_min))
         self.ev_end.set(_clock(b.end_min))
-        kind = rule.recurrence.type
+        recurrence = rule.recurrence
+        kind = recurrence.type if recurrence else RecurrenceType.ONCE
         self.ev_priority.set(rule.priority.value)
-        listed = set(rule.recurrence.days_of_week) or {DAYS[b.start.weekday()]}
+        listed = set(recurrence.weekdays) if recurrence else {DAYS[b.start.weekday()]}
         for d in DAYS:
             self.ev_days[d].set(d in listed)
-        self.ev_until.set(rule.recurrence.valid_until or "")
-        self.ev_repeat.set("Once" if kind == RecurrenceType.NONE else "Every day" if kind == RecurrenceType.DAILY else "Every week")
+        self.ev_until.set(recurrence.end_date if recurrence else "")
+        self.ev_repeat.set("Once" if kind == RecurrenceType.ONCE else "Every day" if kind == RecurrenceType.DAILY else "Every week")
         self._sync_repeat_fields()
         self.ev_warn.set("")
         self.ev_error.set("")
@@ -2247,7 +2264,7 @@ class UnifiedCalendarGUI:
         self._fill_reuse_lists()
         self.ev_fill_btn.pack_forget()
         self._update_hint()
-        if kind != RecurrenceType.NONE:
+        if kind != RecurrenceType.ONCE:
             self.ev_hint.set(self.ev_hint.get() + " Edits above apply to the entire series.")
             self.ev_occ_title.set(f"Only {DAY_LONG[b.start.weekday()]}, {b.start.day} {month_calendar.month_abbr[b.start.month]}")
             self.ev_occ_date.set(b.start.date().isoformat())
@@ -2448,7 +2465,7 @@ class UnifiedCalendarGUI:
             until = parse_date(self.ev_until.get()).isoformat() if repeat != "Once" and self.ev_until.get().strip() else None
             if until and date.fromisoformat(until) < target:
                 raise ValueError("“Repeat until” must be on or after the start date.")
-            priority = Priority(self.ev_priority.get())
+            priority = Priority(self.ev_priority.get().lower())
             edit_id = self.edit_rule_id
             draft = self.draft
             dates = [target]
@@ -2456,33 +2473,35 @@ class UnifiedCalendarGUI:
                 dates = [draft[0] + timedelta(days=i) for i in range((draft[1] - draft[0]).days + 1)]
 
             def mutate(_config, state):
-                existing = next((r for r in state.rules if r.id == edit_id), None) if edit_id else None
+                existing = next((r for r in state.activities if r.id == edit_id), None) if edit_id else None
                 if existing and is_generated_rule_id(existing.id):
                     raise ValueError("This belongs to a timetable. Edit it from its slot.")
-                if existing and existing.time_constraints.day_time_windows:
+                if existing and not isinstance(existing, FixedActivity):
+                    raise ValueError("This event is not a fixed activity.")
+                if existing and existing.day_time_windows:
                     raise ValueError("This rule has different times on different days. "
                                      f"Change it from the command bar: change {existing.id} --time HH:MM-HH:MM")
                 old = existing.recurrence if existing else None
                 if repeat == "Once":
-                    recurrence = Recurrence(type=RecurrenceType.NONE)
+                    recurrence = RecurrenceRule(type=RecurrenceType.ONCE)
                 elif repeat == "Every day":
-                    recurrence = Recurrence(type=RecurrenceType.DAILY, except_days=list(old.except_days) if old else [],
-                                            valid_from=(old.valid_from if old else None) or target.isoformat(),
-                                            valid_until=until)
+                    recurrence = RecurrenceRule(type=RecurrenceType.DAILY, except_days=list(old.except_days) if old else [],
+                                            start_date=(old.start_date if old else None) or target.isoformat(),
+                                            end_date=until)
                 else:
-                    recurrence = Recurrence(type=RecurrenceType.WEEKLY, days_of_week=days,
+                    recurrence = RecurrenceRule(type=RecurrenceType.WEEKLY, weekdays=days,
                                             except_days=list(old.except_days) if old else [],
-                                            valid_from=(old.valid_from if old else None) or target.isoformat(),
-                                            valid_until=until)
+                                            start_date=(old.start_date if old else None) or target.isoformat(),
+                                            end_date=until)
                 if existing:
-                    constraints = copy.deepcopy(existing.time_constraints)
-                    constraints.fixed_interval = TimeWindow(start, end)
-                    constraints.date = target.isoformat() if repeat == "Once" else None
                     existing.name, existing.priority = name, priority
-                    existing.recurrence, existing.time_constraints = recurrence, constraints
+                    existing.start_time, existing.end_time = start, end
+                    existing.date = target.isoformat() if repeat == "Once" else None
+                    existing.recurrence = recurrence
+                    state.replace_activity(existing.id, existing)
                     return [existing.id]
                 prefix = {"Once": "custom__", "Every day": "custom_daily__"}.get(repeat, "custom_weekly__")
-                made, taken = [], {r.id for r in state.rules}
+                made, taken = [], {r.id for r in state.activities}
                 slug = slug_id(name)
                 for when in dates:
                     if repeat == "Once":
@@ -2491,11 +2510,11 @@ class UnifiedCalendarGUI:
                         base = f"{prefix}{slug}"
                     rule_id = allocate_id(base, taken)
                     taken.add(rule_id)
-                    constraints = TimeConstraints(fixed_interval=TimeWindow(start, end),
-                                                  date=when.isoformat() if repeat == "Once" else None)
-                    state.rules.append(ActivityRule(
-                        id=rule_id, name=name, flexibility=Flexibility.FIXED, priority=priority,
-                        recurrence=recurrence, time_constraints=constraints))
+                    state.add_activity(FixedActivity(
+                        id=rule_id, name=name, start_time=start, end_time=end,
+                        date=when.isoformat() if repeat == "Once" else None,
+                        recurrence=recurrence, priority=priority,
+                        scheduling_policy=SchedulingPolicy.FIXED))
                     made.append(rule_id)
                 return made
 
@@ -2521,21 +2540,21 @@ class UnifiedCalendarGUI:
             return
         try:
             if mode == "cancel":
-                action, new_date, window = ExceptionAction.CANCEL, None, None
+                action, new_date, window = OccurrenceAction.CANCEL, None, None
             else:
                 new_date = parse_date(self.ev_occ_date.get())
                 s, e = parse_time(self.ev_occ_start.get()), parse_time(self.ev_occ_end.get())
                 if s >= e:
                     raise ValueError("The event must end after it starts.")
-                window = TimeWindow(_clock(s), _clock(e))
-                action = ExceptionAction.MOVE if new_date != source else ExceptionAction.MODIFY
+                window = TimeInterval(_clock(s), _clock(e))
+                action = OccurrenceAction.MOVE if new_date != source else OccurrenceAction.CHANGE_TIME
 
             def mutate(_config, state):
                 result = create_exception(state, rule_id, action, source, new_date, window)
                 if result.status == "REQUIRES_AI":
                     clash = ", ".join(c.name for c in result.conflicts[:3]) or "something else"
                     raise ValueError(f"Clashes with {clash}; nothing was changed.")
-                state.rules, state.exceptions = result.state.rules, result.state.exceptions
+                state.document = result.state.document
 
             self._commit(mutate, f"{'Cancelled' if mode == 'cancel' else 'Changed'} {source.isoformat()}", timetables=False)
         except Exception as exc:
@@ -2547,13 +2566,12 @@ class UnifiedCalendarGUI:
 
     def _delete_event(self):
         rule_id = self.edit_rule_id
-        rule = next((r for r in self.state.rules if r.id == rule_id), None)
+        rule = next((r for r in self.state.activities if r.id == rule_id), None)
         if not rule or is_generated_rule_id(rule.id):
             return
 
         def mutate(_config, state):
-            state.rules = [r for r in state.rules if r.id != rule_id]
-            state.exceptions = [x for x in state.exceptions if x.rule_id != rule_id]
+            state.remove_activity(rule_id)
 
         try:
             self._commit(mutate, f"Deleted {rule.name}", timetables=False)

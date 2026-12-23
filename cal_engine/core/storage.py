@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import copy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -47,6 +48,15 @@ class CalendarState:
             validate_calendar_document(self.document)
         except DomainValidationError as error:
             raise StorageError(str(error)) from None
+
+    def copy(self) -> "CalendarState":
+        return CalendarState(
+            CalendarDocument(
+                activities=copy.deepcopy(self.activities),
+                exceptions=copy.deepcopy(self.exceptions),
+                relationships=copy.deepcopy(self.relationships),
+            )
+        )
 
     def get_activity(self, activity_id: str) -> Activity | None:
         return next(
@@ -112,6 +122,19 @@ class CalendarState:
         self.document = candidate
         return activity
 
+    #NOTE Future activity commands (see command.txt) — state methods to add:
+    #   cancel_activity(activity_id) — preserve record, mark cancelled (distinct from remove/complete)
+    #   complete_activity(activity_id) — record successful completion
+    #   move_activity(activity_id, ...) — explicitly move an activity
+    #   copy_activity(activity_id) — duplicate an activity
+    #   split_activity(activity_id, ...) — divide an activity into sessions
+    #   merge_activity(activity_id, ...) — combine compatible activities
+    #
+    # Design consideration — remove / cancel / complete must differ:
+    #   remove:   Delete an activity from the calendar.
+    #   cancel:   Preserve the activity record but mark it cancelled.
+    #   complete: Record successful completion.
+
     def add_exception(self, exception: ActivityException) -> None:
         candidate = CalendarDocument(
             activities=list(self.activities),
@@ -151,6 +174,10 @@ class CalendarState:
     @classmethod
     def from_dict(cls, data: dict) -> "CalendarState":
         try:
+            if data.get("version") == 1:
+                from .migration import migrate_legacy_document
+
+                return cls(migrate_legacy_document(data))
             return cls(calendar_document_from_dict(data))
         except (KeyError, TypeError, ValueError) as error:
             raise StorageError(f"Invalid v2 calendar document: {error}") from None

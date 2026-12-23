@@ -1,8 +1,7 @@
 """Version 2 activity domain model.
 
-This module deliberately coexists with the legacy ``ActivityRule`` model.
-It defines the target four-type architecture without changing existing CLI
-or scheduling behavior.
+This module is the canonical runtime model.  Version-1 ``ActivityRule`` and
+``CalendarException`` objects are accepted only by the migration boundary.
 """
 from __future__ import annotations
 
@@ -43,6 +42,13 @@ class Priority(str, Enum):
     NORMAL = "normal"
     HIGH = "high"
     CRITICAL = "critical"
+
+
+class SchedulingPolicy(str, Enum):
+    FIXED = "fixed"
+    CHANGEABLE = "changeable"
+    FLEXIBLE = "flexible"
+    OPTIONAL = "optional"
 
 
 class RecurrenceType(str, Enum):
@@ -91,6 +97,7 @@ class RecurrenceRule:
     month: Optional[int] = None
     month_day: Optional[int] = None
     count: Optional[int] = None
+    except_days: list[str] = field(default_factory=list)
     time_interval: Optional[TimeInterval] = None
 
     def to_dict(self) -> dict:
@@ -107,6 +114,8 @@ class RecurrenceRule:
             data["weekdays"] = list(self.weekdays)
         if self.month_dates:
             data["month_dates"] = list(self.month_dates)
+        if self.except_days:
+            data["except_days"] = list(self.except_days)
         if self.time_interval:
             data["time_interval"] = self.time_interval.to_dict()
         return data
@@ -166,6 +175,12 @@ class FixedActivity:
     end_time: str
     date: Optional[str] = None
     recurrence: Optional[RecurrenceRule] = None
+    day_time_windows: dict[str, TimeInterval] = field(default_factory=dict)
+    availability: Availability = field(default_factory=Availability)
+    move_preferred_days: list[str] = field(default_factory=list)
+    deadline: Optional[str] = None
+    group_ids: list[str] = field(default_factory=list)
+    scheduling_policy: SchedulingPolicy = SchedulingPolicy.FIXED
     status: ActivityStatus = ActivityStatus.ACTIVE
     priority: Priority = Priority.NORMAL
     metadata: dict[str, Any] = field(default_factory=dict)
@@ -185,6 +200,21 @@ class FixedActivity:
             data["date"] = self.date
         if self.recurrence:
             data["recurrence"] = self.recurrence.to_dict()
+        if self.day_time_windows:
+            data["day_time_windows"] = {
+                day: interval.to_dict()
+                for day, interval in self.day_time_windows.items()
+            }
+        if self.availability.to_dict():
+            data["availability"] = self.availability.to_dict()
+        if self.move_preferred_days:
+            data["move_preferred_days"] = list(self.move_preferred_days)
+        if self.deadline:
+            data["deadline"] = self.deadline
+        if self.group_ids:
+            data["group_ids"] = list(self.group_ids)
+        if self.scheduling_policy != SchedulingPolicy.FIXED:
+            data["scheduling_policy"] = self.scheduling_policy.value
         if self.metadata:
             data["metadata"] = dict(self.metadata)
         return data
@@ -199,6 +229,9 @@ class FlexibleActivity:
     availability: Availability = field(default_factory=Availability)
     priority: Priority = Priority.NORMAL
     required: bool = True
+    deadline: Optional[str] = None
+    group_ids: list[str] = field(default_factory=list)
+    scheduling_policy: SchedulingPolicy = SchedulingPolicy.FLEXIBLE
     status: ActivityStatus = ActivityStatus.ACTIVE
     metadata: dict[str, Any] = field(default_factory=dict)
     type: ActivityType = field(default=ActivityType.FLEXIBLE, init=False)
@@ -215,6 +248,12 @@ class FlexibleActivity:
             "required": self.required,
             "status": self.status.value,
         }
+        if self.deadline:
+            data["deadline"] = self.deadline
+        if self.group_ids:
+            data["group_ids"] = list(self.group_ids)
+        if self.scheduling_policy != SchedulingPolicy.FLEXIBLE:
+            data["scheduling_policy"] = self.scheduling_policy.value
         if self.metadata:
             data["metadata"] = dict(self.metadata)
         return data
@@ -338,6 +377,18 @@ def _time_interval_from_dict(data: dict) -> TimeInterval:
     return TimeInterval(start_time=data["start_time"], end_time=data["end_time"])
 
 
+def _availability_from_dict(data: dict) -> Availability:
+    return Availability(
+        allowed_days=list(data.get("allowed_days", [])),
+        allowed_windows=[
+            _time_interval_from_dict(item)
+            for item in data.get("allowed_windows", [])
+        ],
+        start_date=data.get("start_date"),
+        end_date=data.get("end_date"),
+    )
+
+
 def _recurrence_from_dict(data: dict) -> RecurrenceRule:
     interval = data.get("time_interval")
     return RecurrenceRule(
@@ -349,6 +400,7 @@ def _recurrence_from_dict(data: dict) -> RecurrenceRule:
         month=data.get("month"),
         month_day=data.get("month_day"),
         count=data.get("count"),
+        except_days=list(data.get("except_days", [])),
         time_interval=_time_interval_from_dict(interval) if interval else None,
     )
 
@@ -365,6 +417,17 @@ def activity_from_dict(data: dict) -> Activity:
             recurrence=_recurrence_from_dict(data["recurrence"])
             if data.get("recurrence")
             else None,
+            day_time_windows={
+                day: _time_interval_from_dict(interval)
+                for day, interval in data.get("day_time_windows", {}).items()
+            },
+            availability=_availability_from_dict(data.get("availability", {})),
+            move_preferred_days=list(data.get("move_preferred_days", [])),
+            deadline=data.get("deadline"),
+            group_ids=list(data.get("group_ids", [])),
+            scheduling_policy=SchedulingPolicy(
+                data.get("scheduling_policy", SchedulingPolicy.FIXED.value)
+            ),
             status=ActivityStatus(data.get("status", "active")),
             metadata=dict(data.get("metadata", {})),
         )
@@ -383,17 +446,14 @@ def activity_from_dict(data: dict) -> Activity:
                 end_date=quota.get("end_date"),
             ),
             session=SessionConstraints(min=session["min"], max=session["max"]),
-            availability=Availability(
-                allowed_days=list(availability.get("allowed_days", [])),
-                allowed_windows=[
-                    _time_interval_from_dict(item)
-                    for item in availability.get("allowed_windows", [])
-                ],
-                start_date=availability.get("start_date"),
-                end_date=availability.get("end_date"),
-            ),
+            availability=_availability_from_dict(availability),
             priority=Priority(data.get("priority", "normal")),
             required=data.get("required", True),
+            deadline=data.get("deadline"),
+            group_ids=list(data.get("group_ids", [])),
+            scheduling_policy=SchedulingPolicy(
+                data.get("scheduling_policy", SchedulingPolicy.FLEXIBLE.value)
+            ),
             status=ActivityStatus(data.get("status", "active")),
             metadata=dict(data.get("metadata", {})),
         )
@@ -498,7 +558,24 @@ def validate_calendar_document(document: CalendarDocument) -> None:
                 _require_date(item.date, f"Fixed activity '{item.id}' date")
             if item.recurrence:
                 _validate_recurrence(item.recurrence, item.id)
+            if item.scheduling_policy not in SchedulingPolicy:
+                raise DomainValidationError(
+                    f"Fixed activity '{item.id}' has an invalid scheduling policy."
+                )
+            for day, interval in item.day_time_windows.items():
+                if day not in {"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"}:
+                    raise DomainValidationError(
+                        f"Fixed activity '{item.id}' has an invalid weekday '{day}'."
+                    )
+                _validate_time_interval(interval, item.id)
+            _validate_availability(item.availability, item.id)
+            if item.deadline:
+                _require_datetime(item.deadline, f"Fixed activity '{item.id}' deadline")
         elif isinstance(item, FlexibleActivity):
+            if item.scheduling_policy not in SchedulingPolicy:
+                raise DomainValidationError(
+                    f"Flexible activity '{item.id}' has an invalid scheduling policy."
+                )
             if item.quota.min < 0 or item.quota.max < item.quota.min:
                 raise DomainValidationError(
                     f"Flexible activity '{item.id}' has an invalid quota."
@@ -507,6 +584,9 @@ def validate_calendar_document(document: CalendarDocument) -> None:
                 raise DomainValidationError(
                     f"Flexible activity '{item.id}' has invalid session limits."
                 )
+            _validate_availability(item.availability, item.id)
+            if item.deadline:
+                _require_datetime(item.deadline, f"Flexible activity '{item.id}' deadline")
         elif isinstance(item, DueEvent):
             _require_date(item.start_date, f"Due event '{item.id}' start date")
             _require_date(item.due_date, f"Due event '{item.id}' due date")
@@ -627,6 +707,23 @@ def _valid_time(value: str) -> bool:
     return 0 <= hour <= 23 and 0 <= minute <= 59
 
 
+def _validate_time_interval(interval: TimeInterval, activity_id: str) -> None:
+    if not _valid_time(interval.start_time) or not _valid_time(interval.end_time):
+        raise DomainValidationError(
+            f"Activity '{activity_id}' has an invalid time interval."
+        )
+
+
+def _validate_availability(availability: Availability, activity_id: str) -> None:
+    allowed = {"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"}
+    if not set(availability.allowed_days) <= allowed:
+        raise DomainValidationError(
+            f"Activity '{activity_id}' has invalid allowed days."
+        )
+    for interval in availability.allowed_windows:
+        _validate_time_interval(interval, activity_id)
+
+
 def _require_date(value: str, field_name: str) -> None:
     try:
         from datetime import date
@@ -666,6 +763,12 @@ def _validate_recurrence(recurrence: RecurrenceRule, activity_id: str) -> None:
         if not recurrence.weekdays or not set(recurrence.weekdays) <= allowed:
             raise DomainValidationError(
                 f"Weekly recurrence for '{activity_id}' has invalid weekdays."
+            )
+    if recurrence.except_days:
+        allowed = {"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"}
+        if not set(recurrence.except_days) <= allowed:
+            raise DomainValidationError(
+                f"Recurrence for '{activity_id}' has invalid except days."
             )
     if recurrence.type == RecurrenceType.MONTHLY:
         if not recurrence.month_dates or any(

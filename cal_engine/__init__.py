@@ -3,24 +3,10 @@
 __version__ = "v0.3"
 
 
-from .core.models import (
-    ActivityRule,
-    CalendarException,
-    Flexibility,
-    Priority,
-    Recurrence,
-    RecurrenceType,
-    ExceptionAction,
-    TimeConstraints,
-    TimeWindow,
-    MoveOptions,
-    validate_activity_rule,
-    validate_calendar_exception,
-)
 from .cli.parser import parse_command, CommandParseError
 from .core.domain import (
-    Activity as V2Activity,
-    ActivityException as V2ActivityException,
+    Activity,
+    ActivityException,
     ActivityStatus,
     ActivityType,
     AtEvent,
@@ -33,11 +19,12 @@ from .core.domain import (
     FlexibleActivity,
     Importance,
     OccurrenceAction,
-    Priority as V2Priority,
+    Priority,
     Quota,
     QuotaPeriod,
     RecurrenceRule,
-    RecurrenceType as V2RecurrenceType,
+    RecurrenceType,
+    SchedulingPolicy,
     Relationship,
     SessionConstraints,
     TimeInterval,
@@ -48,11 +35,7 @@ from .core.storage import (
     CalendarState,
     StorageError,
 )
-from .core.resolver import (
-    Interval as V2Interval,
-    ScheduleResolver as V2ScheduleResolver,
-    recurrence_dates,
-)
+from .core.resolver import Interval, ScheduleResolver, recurrence_dates
 from .conflict.conflict import (
     find_overlapping_intervals,
     resolve_conflict_locally,
@@ -68,12 +51,6 @@ from .conflict.ai_escalation import (
     AIEscalationResult,
     LLMResponseError,
     AI_RESPONSE_SCHEMA,
-)
-from .core.models import (
-    ACTIVITY_RULE_SCHEMA,
-    CALENDAR_EXCEPTION_SCHEMA,
-    activity_rule_from_dict,
-    calendar_exception_from_dict,
 )
 from .cli.parser import parse_day_date, parse_dm_date, parse_time_range
 from .conflict.resolution import ResolutionEngine, ResolutionError, ResolutionOutcome
@@ -92,22 +69,33 @@ from .core.scheduler import (
     due_event_feasibility,
     fixed_conflicts,
 )
+from .core.operations import (
+    OperationError,
+    OperationResult,
+    add_activity,
+    apply_schedule_changes,
+    change_activity,
+    create_exception,
+    first_occurrence,
+    preview_activity,
+    remove_activity,
+)
+from .core.transactions import (
+    TransactionLog,
+    canonical_json,
+    digest_schedule_state,
+    digest_state,
+    schedule_state_snapshot,
+)
 
 
 __all__ = [
     "__version__",
-    "ActivityRule",
-    "CalendarException",
-    "Flexibility",
+    "Activity",
+    "ActivityException",
     "Priority",
-    "Recurrence",
     "RecurrenceType",
-    "ExceptionAction",
-    "TimeConstraints",
-    "TimeWindow",
-    "MoveOptions",
-    "validate_activity_rule",
-    "validate_calendar_exception",
+    "SchedulingPolicy",
     "parse_command",
     "CommandParseError",
     "ScheduleResolver",
@@ -124,10 +112,6 @@ __all__ = [
     "AIEscalationResult",
     "LLMResponseError",
     "AI_RESPONSE_SCHEMA",
-    "ACTIVITY_RULE_SCHEMA",
-    "CALENDAR_EXCEPTION_SCHEMA",
-    "activity_rule_from_dict",
-    "calendar_exception_from_dict",
     "parse_day_date",
     "parse_dm_date",
     "parse_time_range",
@@ -159,8 +143,6 @@ __all__ = [
     "TransactionError",
     "TransactionRecord",
     "ValidationError",
-    "V2Activity",
-    "V2ActivityException",
     "ActivityStatus",
     "ActivityType",
     "AtEvent",
@@ -173,19 +155,15 @@ __all__ = [
     "FlexibleActivity",
     "Importance",
     "OccurrenceAction",
-    "V2Priority",
     "Quota",
     "QuotaPeriod",
     "RecurrenceRule",
-    "V2RecurrenceType",
     "Relationship",
     "SessionConstraints",
     "TimeInterval",
     "calendar_document_from_dict",
     "validate_calendar_document",
 
-    "V2Interval",
-    "V2ScheduleResolver",
     "recurrence_dates",
     "Feasibility",
     "allocate_flexible",

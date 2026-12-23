@@ -14,11 +14,11 @@ from jsonschema.exceptions import ValidationError
 from .terminal import Terminal
 
 from ..scheduling.duration import parse_duration_minutes
-from ..core.models import (
-    ActivityRule,
-    CalendarException,
-    validate_activity_rule,
-    validate_calendar_exception,
+from ..core.domain import (
+    ActivityException,
+    CalendarDocument,
+    FixedActivity,
+    validate_calendar_document,
 )
 from ..cli.parser import (
     parse_command,
@@ -190,10 +190,24 @@ class Help:
     @staticmethod
     def _validate_definition(tokens: list[str]) -> None:
         parsed = parse_command("cal " + shlex.join(tokens))
-        if isinstance(parsed, ActivityRule):
-            validate_activity_rule(parsed)
-        elif isinstance(parsed, CalendarException):
-            validate_calendar_exception(parsed)
+        if isinstance(parsed, ActivityException):
+            target = FixedActivity(
+                id=parsed.target_activity_id,
+                name=parsed.target_activity_id,
+                date=parsed.occurrence_date,
+                start_time="00:00",
+                end_time="00:01",
+            )
+            validate_calendar_document(
+                CalendarDocument(
+                    activities=[target],
+                    exceptions=[parsed],
+                )
+            )
+        else:
+            validate_calendar_document(
+                CalendarDocument(activities=[parsed])
+            )
 
     def _select_calendar(self) -> int:
         calendars = _available_calendars()
@@ -530,19 +544,19 @@ class Help:
         except ValueError as error:
             self.terminal.error(f"Could not load calendar: {error}")
             return 2
-        if not state.rules:
+        if not state.activities:
             self.terminal.info("The active calendar has no activities.")
             return 0
 
         self.terminal.rule("Activities")
-        for index, rule in enumerate(state.rules, start=1):
+        for index, rule in enumerate(state.activities, start=1):
             print(f"{index}. {rule.name} ({rule.id})")
         while True:
             selection = self._input("Select an activity number, or 0 to go back: ")
             if selection == "0":
                 return 0
-            if selection.isdigit() and 1 <= int(selection) <= len(state.rules):
-                rule = state.rules[int(selection) - 1]
+            if selection.isdigit() and 1 <= int(selection) <= len(state.activities):
+                rule = state.activities[int(selection) - 1]
                 break
             self.terminal.warning("Select a listed activity number.")
 

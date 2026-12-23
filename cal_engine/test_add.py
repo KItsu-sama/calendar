@@ -1,21 +1,34 @@
-import sys
-sys.path.insert(0, r'd:\cal-engine (1)\cal_engine')
-from cal_engine.core.domain import FixedActivity, Priority, Importance, TimeInterval
+from cal_engine.core.domain import (
+    AtEvent,
+    DueEvent,
+    FixedActivity,
+    Priority,
+    TimeInterval,
+)
 
-# Check FixedActivity fields
-fa = FixedActivity(id='test1', name='Test')
-print('FixedActivity fields:', fa.__dataclass_fields__.keys())
 
-# Check Priority
-print('Priority.CRITICAL:', Priority.CRITICAL)
+def test_canonical_domain_objects_construct():
+    fixed = FixedActivity(
+        id="test1",
+        name="Test",
+        start_time="13:15",
+        end_time="15:00",
+        date="2026-12-25",
+    )
+    interval = TimeInterval(start_time="13:15", end_time="15:00")
+    due = DueEvent(
+        id="test2",
+        name="Test Due",
+        start_date="2026-12-25",
+        due_date="2026-12-25",
+    )
+    at = AtEvent(
+        id="test3",
+        name="Test At",
+        datetime="2026-12-25T13:15:00",
+    )
 
-# Check TimeInterval
-ti = TimeInterval(start_time='13:15', end_time='15:00')
-print('TimeInterval:', ti)
-
-# Check DueEvent and AtEvent
-from cal_engine.core.domain import DueEvent, AtEvent
-de = DueEvent(id='test2', name='Test Due', event_kind='due', time_interval=ti)
-print('DueEvent:', de)
-ae = AtEvent(id='test3', name='Test At', event_kind='at', time_interval=ti)
-print('AtEvent:', ae)
+    assert fixed.priority == Priority.NORMAL
+    assert interval.start_time == "13:15"
+    assert due.due_date == "2026-12-25"
+    assert at.datetime == "2026-12-25T13:15:00"

@@ -3,28 +3,14 @@
 from __future__ import annotations
 
 import argparse
-import json
 import shutil
-from dataclasses import dataclass
 from pathlib import Path
 
 from ..core.automation import AutomationState
 from ..core.domain import (
     ActivityStatus,
-    Priority as V2Priority,
-    RecurrenceRule,
-    RecurrenceType,
     activity_from_dict,
     exception_from_dict,
-)
-from ..core.models import (
-    ActivityRule,
-    CalendarException,
-    RecurrenceType as LegacyRecurrenceType,
-)
-from ..core.models import (
-    activity_rule_from_dict,
-    calendar_exception_from_dict,
 )
 from .arguments import _v2_load, _v2_parse_json, _v2_save
 from .output import _print_json
@@ -69,6 +55,19 @@ def _run_v2_mutation(args: argparse.Namespace) -> int:
         _v2_save(state, args)
         _print_json(replacement.to_dict())
         return 0
+
+    #NOTE Future activity commands (see command.txt):
+    #   move   — Explicitly move an activity (ActivityException MOVE on an occurrence)
+    #   copy   — Duplicate an activity (new id, same rule)
+    #   split  — Divide an activity into sessions (allocate_flexible-style sessions)
+    #   merge  — Combine compatible activities
+    #   cancel — Preserve the activity record but mark it cancelled (distinct from remove/complete)
+    #   history— Track changes (transaction log in core/transactions.py)
+    #
+    # Design consideration — remove / cancel / complete must differ:
+    #   remove:   Delete an activity from the calendar.
+    #   cancel:   Preserve the activity record but mark it cancelled.
+    #   complete: Record successful completion.
 
     if args.command == "exception" and args.exception_command == "add":
         state = _v2_load(args)
@@ -115,19 +114,17 @@ def _run_v2_mutation(args: argparse.Namespace) -> int:
             raise ValueError("data migrate requires --load.")
         if not args.save:
             raise ValueError("data migrate requires --save.")
-        legacy = _LegacyCalendarState.load(args.load)
-        document = _migrate_legacy(legacy)
         from ..core.storage import CalendarState
 
-        v2_state = CalendarState(document)
-        v2_state.save(args.save)
+        state = CalendarState.load(args.load)
+        state.save(args.save)
         _print_json(
             {
                 "migrated": True,
                 "source": args.load,
                 "destination": args.save,
-                "activities": len(document.activities),
-                "exceptions": len(document.exceptions),
+                "activities": len(state.activities),
+                "exceptions": len(state.exceptions),
             }
         )
         return 0
@@ -175,199 +172,29 @@ def _toggle_automation(args: argparse.Namespace, enabled: bool) -> int:
     return 0
 
 
-def _recurrence_to_v2(rule: ActivityRule) -> RecurrenceRule:
-    legacy_type = LegacyRecurrenceType(rule.recurrence.type)
-    if legacy_type == LegacyRecurrenceType.NONE:
-        v2_type = RecurrenceType.ONCE
-    elif legacy_type == LegacyRecurrenceType.DAILY:
-        v2_type = RecurrenceType.DAILY
-    else:
-        v2_type = RecurrenceType.WEEKLY
-    return RecurrenceRule(
-        type=v2_type,
-        start_date=rule.recurrence.valid_from,
-        end_date=rule.recurrence.valid_until,
-        weekdays=list(rule.recurrence.days_of_week),
-    )
-
-
-@dataclass
-class _LegacyCalendarState:
-    rules: list[ActivityRule]
-    exceptions: list[CalendarException]
-
-    @classmethod
-    def load(cls, path: str | Path) -> "_LegacyCalendarState":
-        try:
-            data = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            raise ValueError(f"Could not load legacy calendar '{path}': {error}") from None
-
-        if not isinstance(data, dict):
-            raise ValueError("Legacy calendar state must be a JSON object.")
-        if data.get("version") != 1:
-            raise ValueError("Legacy calendar state must use version 1.")
-        rules = data.get("rules")
-        exceptions = data.get("exceptions")
-        if not isinstance(rules, list) or not isinstance(exceptions, list):
-            raise ValueError("Legacy calendar state requires rules and exceptions arrays.")
-        try:
-            return cls(
-                rules=[activity_rule_from_dict(item) for item in rules],
-                exceptions=[
-                    calendar_exception_from_dict(item) for item in exceptions
-                ],
-            )
-        except (KeyError, TypeError, ValueError) as error:
-            raise ValueError(f"Invalid legacy calendar state: {error}") from None
-
-
-def _migrate_legacy(legacy: _LegacyCalendarState):
-    """Best-effort migration of a v1 (rule-based) calendar to a v2 document."""
-    from ..core.domain import (
-        ActivityStatus,
-        Availability,
-        DueEvent,
-        FixedActivity,
-        FlexibleActivity,
-        Importance,
-        Quota,
-        QuotaPeriod,
-        RecurrenceRule,
-        Relationship,
-        SessionConstraints,
-        TimeInterval,
-    )
-
-    activities = []
-    for rule in legacy.rules:
-        tc = rule.time_constraints
-        base_metadata = {
-            "priority": rule.priority.value,
-            "flexibility": rule.flexibility.value,
-            "group_ids": list(rule.group_ids),
-        }
-        if tc.deadline:
-            base_metadata["deadline"] = tc.deadline
-        if tc.allowed_days:
-            base_metadata["allowed_days"] = list(tc.allowed_days)
-        if rule.move_options and rule.move_options.preferred_days:
-            base_metadata["preferred_days"] = list(rule.move_options.preferred_days)
-
-        if rule.flexibility.value == "FIXED":
-            window = tc.fixed_interval
-            start_time = window.start_time if window else "00:00"
-            end_time = window.end_time if window else "00:00"
-            activities.append(
-                FixedActivity(
-                    id=rule.id,
-                    name=rule.name,
-                    start_time=start_time,
-                    end_time=end_time,
-                    date=tc.date,
-                    recurrence=_recurrence_to_v2(rule),
-                    status=ActivityStatus.ACTIVE,
-                    metadata=dict(base_metadata),
-                )
-            )
-        else:
-            minimum = tc.min_duration_minutes or 0
-            maximum = tc.max_duration_minutes or minimum
-            activities.append(
-                FlexibleActivity(
-                    id=rule.id,
-                    name=rule.name,
-                    quota=Quota(min=minimum, max=maximum, period=QuotaPeriod.WEEKLY),
-                    session=SessionConstraints(
-                        min=min(minimum, 60) if minimum else 15,
-                        max=maximum if maximum else 60,
-                    ),
-                    availability=Availability(
-                        allowed_days=list(tc.allowed_days),
-                        allowed_windows=[
-                            TimeInterval(
-                                start_time=window.start_time, end_time=window.end_time
-                            )
-                            for window in tc.allowed_windows
-                        ],
-                    ),
-                    priority=V2Priority(rule.priority.value.lower()),
-                    required=rule.flexibility.value != "OPTIONAL",
-                    status=ActivityStatus.ACTIVE,
-                    metadata=dict(base_metadata),
-                )
-            )
-
-    exceptions = []
-    from ..core.domain import (
-        ActivityException,
-        OccurrenceAction,
-        TimeInterval,
-    )
-
-    action_map = {
-        "CANCEL": OccurrenceAction.CANCEL,
-        "MOVE": OccurrenceAction.MOVE,
-        "MODIFY": OccurrenceAction.CHANGE_TIME,
-    }
-    for exception in legacy.exceptions:
-        exceptions.append(
-            ActivityException(
-                id=exception.id,
-                target_activity_id=exception.rule_id,
-                occurrence_date=exception.target_date,
-                action=action_map[exception.action.value],
-                replacement_time=(
-                    TimeInterval(
-                        start_time=exception.new_time.start_time,
-                        end_time=exception.new_time.end_time,
-                    )
-                    if exception.new_time
-                    else None
-                ),
-                replacement_date=exception.new_date,
-            )
-        )
-
-    from ..core.domain import CalendarDocument
-
-    return CalendarDocument(
-        activities=activities,
-        exceptions=exceptions,
-        relationships=[
-            Relationship(parent_id="root", child_id=rule.id) for rule in legacy.rules
-        ],
-        version=2,
-    )
-
-
 def _updated_rule(rule, args, reference):
-    """Create an updated ActivityRule from --change arguments."""
+    """Create an updated canonical fixed activity from --change arguments."""
     import copy
 
-    from ..core.models import (
-        Flexibility,
-        Priority,
-        Recurrence,
-        RecurrenceType,
-        TimeConstraints,
-        TimeWindow,
-    )
+    from ..core.domain import FixedActivity, Priority, RecurrenceRule, RecurrenceType
     from .parser import parse_time_range
 
+    if not isinstance(rule, FixedActivity):
+        raise ValueError("The change command requires a fixed activity.")
     updated = copy.deepcopy(rule)
     if args.time:
         tr = parse_time_range(args.time)
-        updated.time_constraints.fixed_interval = TimeWindow(tr.start_time, tr.end_time)
+        updated.start_time = tr.start_time
+        updated.end_time = tr.end_time
     if args.priority:
-        updated.priority = Priority(args.priority)
+        updated.priority = Priority(args.priority.lower())
     if args.days:
-        updated.recurrence = Recurrence(
+        updated.recurrence = RecurrenceRule(
             type=RecurrenceType.WEEKLY,
-            days_of_week=[d.upper()[:3] for d in args.days],
+            weekdays=[d.upper()[:3] for d in args.days],
         )
     elif args.daily:
-        updated.recurrence = Recurrence(type=RecurrenceType.DAILY)
+        updated.recurrence = RecurrenceRule(type=RecurrenceType.DAILY)
     if args.date:
-        updated.time_constraints.date = args.date
+        updated.date = args.date
     return updated

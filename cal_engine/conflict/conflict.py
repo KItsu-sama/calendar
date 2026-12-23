@@ -2,7 +2,7 @@
 Phase 3 — Conflict Detection & Local Solver.
 
 Mirrors the reference `resolve_conflict_locally` from the spec, ported onto
-the typed ActivityRule/ScheduleResolver models:
+the canonical FixedActivity/ScheduleResolver models:
 
     - No overlap                                         -> DIRECT_ADD
     - Any overlapping item is FIXED                       -> REQUIRES_AI
@@ -24,9 +24,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import List, Optional
 
-from ..core.models import ActivityRule, Flexibility
-from ..core.resolver import Interval, ScheduleResolver
-from ..core.models import day_code_for, next_occurrence
+from ..core.domain import FixedActivity, SchedulingPolicy, TimeInterval
+from ..core.resolver import Interval, ScheduleResolver, day_code_for, next_occurrence
 
 
 def find_overlapping_intervals(schedule: List[Interval], start: datetime, end: datetime) -> List[Interval]:
@@ -51,13 +50,12 @@ class LocalSolveResult:
     reason: Optional[str] = None
 
 
-def _fixed_window_on(rule: ActivityRule, on_date: date):
+def _fixed_window_on(rule: FixedActivity, on_date: date):
     # Same precedence the resolver uses: a per-weekday window wins over the
     # rule-wide fixed_interval.
-    tc = rule.time_constraints
-    window = tc.day_time_windows.get(day_code_for(on_date)) or tc.fixed_interval
+    window = rule.day_time_windows.get(day_code_for(on_date))
     if window is None:
-        return None, None
+        window = TimeInterval(rule.start_time, rule.end_time)
     s_h, s_m = map(int, window.start_time.split(":"))
     e_h, e_m = map(int, window.end_time.split(":"))
     start = datetime.combine(on_date, datetime.min.time().replace(hour=s_h, minute=s_m))
@@ -90,15 +88,15 @@ def _free_slots(resolver: ScheduleResolver, day: date, extra_busy: List[Interval
 
 def _try_move_changeable(
     resolver: ScheduleResolver,
-    rule: ActivityRule,
+    rule: FixedActivity,
     conflict: Interval,
     extra_busy: Optional[List[Interval]] = None,
 ) -> Optional[ProposedChange]:
     extra_busy = extra_busy or []
-    if not rule.move_options or not rule.move_options.preferred_days:
+    if not rule.move_preferred_days:
         return None
     duration = conflict.end - conflict.start
-    for day_code in rule.move_options.preferred_days:
+    for day_code in rule.move_preferred_days:
         target_date = next_occurrence(conflict.start.date() + timedelta(days=1), day_code)
         target_free = _free_slots(resolver, target_date, extra_busy)
 
@@ -124,7 +122,7 @@ def _try_move_changeable(
 
 def _try_shift_flexible(
     resolver: ScheduleResolver,
-    rule: ActivityRule,
+    rule: FixedActivity,
     conflict: Interval,
     new_start: datetime,
     new_end: datetime,
@@ -136,7 +134,15 @@ def _try_shift_flexible(
     # Remove the item we're relocating, add the incoming new activity, then
     # see what's left to shift it into.
     remaining = [iv for iv in day_schedule if iv.activity_id != rule.id]
-    remaining.append(Interval(start=new_start, end=new_end, activity_id="__new__"))
+    remaining.append(
+        Interval(
+            new_start,
+            new_end,
+            "__new__",
+            "New activity",
+            new_start.date().isoformat(),
+        )
+    )
     remaining.extend(iv for iv in (extra_busy or []) if iv.start.date() == on_date)
     day_start = datetime.combine(on_date, datetime.min.time())
     day_end = day_start + timedelta(days=1)
@@ -157,29 +163,46 @@ def _try_shift_flexible(
     return None
 
 
-def resolve_conflict_locally(resolver: ScheduleResolver, new_rule: ActivityRule, on_date: date) -> LocalSolveResult:
+def resolve_conflict_locally(
+    resolver: ScheduleResolver,
+    new_rule: FixedActivity,
+    on_date: date,
+) -> LocalSolveResult:
     new_start, new_end = _fixed_window_on(new_rule, on_date)
     if new_start is None:
         raise ValueError("resolve_conflict_locally requires a new_rule with a concrete fixed_interval.")
 
     day_schedule = resolver.build_actual_schedule(on_date, on_date)
+    activities = {
+        item.id: item
+        for item in resolver.document.activities
+    }
     conflicts = [
         iv for iv in find_overlapping_intervals(day_schedule, new_start, new_end)
         if not (
             iv.activity_id == new_rule.id
-            or (resolver.get_rule(iv.activity_id) is not None
-                and resolver.get_rule(iv.activity_id).name == new_rule.name)
+            or (
+                iv.activity_id in activities
+                and activities[iv.activity_id].name == new_rule.name
+            )
         )
     ]
 
     if not conflicts:
         return LocalSolveResult(status="DIRECT_ADD")
 
+    def _protected(activity_id: str) -> bool:
+        activity = activities.get(activity_id)
+        return (
+            isinstance(activity, FixedActivity)
+            and activity.scheduling_policy == SchedulingPolicy.FIXED
+        )
+
     protected_conflict = next(
         (
             item
             for item in conflicts
-            if item.flexibility == Flexibility.FIXED
+            if _protected(item.activity_id)
         ),
         None,
     )
@@ -194,11 +217,11 @@ def resolve_conflict_locally(resolver: ScheduleResolver, new_rule: ActivityRule,
     changes: List[ProposedChange] = []
     placed: List[Interval] = []  # slots already claimed by earlier changes in this solve
     for conflict in conflicts:
-        rule = resolver.get_rule(conflict.activity_id)
-        if rule is None:
+        rule = activities.get(conflict.activity_id)
+        if rule is None or not isinstance(rule, FixedActivity):
             return LocalSolveResult(status="REQUIRES_AI", conflicts=conflicts, reason=f"Unknown activity '{conflict.activity_id}'")
 
-        if rule.flexibility == Flexibility.CHANGEABLE:
+        if rule.scheduling_policy == SchedulingPolicy.CHANGEABLE:
             change = _try_move_changeable(resolver, rule, conflict, placed)
             if change is None:
                 return LocalSolveResult(
@@ -206,8 +229,16 @@ def resolve_conflict_locally(resolver: ScheduleResolver, new_rule: ActivityRule,
                     reason=f"No space on any allowed destination day for '{rule.id}'",
                 )
             changes.append(change)
-            placed.append(Interval(start=change.new_start, end=change.new_end, activity_id=change.activity_id))
-        elif rule.flexibility == Flexibility.FLEXIBLE:
+            placed.append(
+                Interval(
+                    change.new_start,
+                    change.new_end,
+                    change.activity_id,
+                    rule.name,
+                    change.new_start.date().isoformat(),
+                )
+            )
+        elif rule.scheduling_policy == SchedulingPolicy.FLEXIBLE:
             change = _try_shift_flexible(resolver, rule, conflict, new_start, new_end, placed)
             if change is None:
                 return LocalSolveResult(
@@ -215,11 +246,19 @@ def resolve_conflict_locally(resolver: ScheduleResolver, new_rule: ActivityRule,
                     reason=f"No same-day space to shift FLEXIBLE activity '{rule.id}'",
                 )
             changes.append(change)
-            placed.append(Interval(start=change.new_start, end=change.new_end, activity_id=change.activity_id))
+            placed.append(
+                Interval(
+                    change.new_start,
+                    change.new_end,
+                    change.activity_id,
+                    rule.name,
+                    change.new_start.date().isoformat(),
+                )
+            )
         else:
             return LocalSolveResult(
                 status="REQUIRES_AI", conflicts=conflicts,
-                reason=f"'{rule.id}' ({rule.flexibility.value}) requires dropping or multi-hop reordering",
+                reason=f"'{rule.id}' ({rule.scheduling_policy.value}) requires dropping or multi-hop reordering",
             )
 
     return LocalSolveResult(status="SOLVED_LOCALLY", changes=changes, conflicts=conflicts)

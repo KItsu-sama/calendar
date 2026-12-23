@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path
 
-from ..core.models import ActivityRule
+from ..core.domain import Activity
 from ..cli.parser import parse_batch_schedule
 from ..core.storage import CalendarState, StorageError
 
@@ -15,7 +15,7 @@ from ..core.storage import CalendarState, StorageError
 def load_batch_file(
     path: str | Path,
     reference_date: date,
-) -> list[ActivityRule]:
+) -> list[Activity]:
     source = Path(path)
 
     try:
@@ -45,12 +45,12 @@ def import_batch_file(
     added: list[str] = []
 
     for rule in rules:
-        if updated.get_rule(rule.id) is not None:
+        if updated.get_activity(rule.id) is not None:
             raise StorageError(
                 f"Activity '{rule.id}' already exists."
             )
 
-        updated.add_rule(rule)
+        updated.add_activity(rule)
         added.append(rule.id)
 
     return updated, added

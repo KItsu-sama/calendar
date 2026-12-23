@@ -35,17 +35,22 @@ from datetime import date, timedelta
 from typing import List, Optional, Tuple, Union
 
 from ..scheduling.duration import DurationParseError, parse_duration_minutes
-from ..core.models import (
-    ActivityRule,
-    CalendarException,
-    ExceptionAction,
-    Flexibility,
-    MoveOptions,
+from ..core.domain import (
+    Activity,
+    ActivityException,
+    ActivityStatus,
+    Availability,
+    FixedActivity,
+    FlexibleActivity,
+    OccurrenceAction,
     Priority,
-    Recurrence,
+    Quota,
+    QuotaPeriod,
+    RecurrenceRule,
     RecurrenceType,
-    TimeConstraints,
-    TimeWindow,
+    SchedulingPolicy,
+    SessionConstraints,
+    TimeInterval,
 )
 
 PRIMARY_FLAGS = {"--fixed", "--todo", "--optional", "--temp-fixed", "--exception"}
@@ -103,12 +108,12 @@ def _normalize_day(token: str) -> str:
     return _DAY_ALIASES[key]
 
 
-def _parse_time_range(token: str) -> TimeWindow:
+def _parse_time_range(token: str) -> TimeInterval:
     m = _TIME_RANGE_RE.match(token.strip())
     if not m:
         raise CommandParseError(f"Invalid --time value '{token}'. Expected 'HH:MM-HH:MM'.")
     start, end = m.groups()
-    return TimeWindow(start_time=_pad_time(start), end_time=_pad_time(end))
+    return TimeInterval(start_time=_pad_time(start), end_time=_pad_time(end))
 
 
 def _pad_time(t: str) -> str:
@@ -137,7 +142,7 @@ def _resolve_dm_to_date(token: str, reference_date: date) -> date:
 
 
 
-def parse_time_range(token: str) -> TimeWindow:
+def parse_time_range(token: str) -> TimeInterval:
     """Public parser for direct-manipulation time ranges such as 07:30-12:00."""
     return _parse_time_range(token)
 
@@ -229,7 +234,7 @@ def _scan(tokens: List[str]) -> _ParsedTokens:
 def _priority(mods: dict, default: Priority) -> Priority:
     if "--priority" not in mods:
         return default
-    raw = mods["--priority"].strip().upper()
+    raw = mods["--priority"].strip().lower()
     try:
         return Priority(raw)
     except ValueError:
@@ -250,9 +255,9 @@ def _duration_constraints(mods: dict) -> Tuple[Optional[int], Optional[int]]:
         raise CommandParseError(str(e)) from None
 
 
-def parse_command(command: str, reference_date: Optional[date] = None) -> Union[ActivityRule, CalendarException]:
+def parse_command(command: str, reference_date: Optional[date] = None) -> Union[Activity, ActivityException]:
     """
-    Parse a single `cal ...` command into an ActivityRule or CalendarException.
+    Parse a single `cal ...` command into a canonical activity or exception.
 
     `reference_date` anchors relative day names (--due, --date, --move,
     --until) to absolute dates. Defaults to today.
@@ -266,22 +271,22 @@ def parse_command(command: str, reference_date: Optional[date] = None) -> Union[
     return _build_activity_rule(parsed, ref)
 
 
-def _build_activity_rule(parsed: _ParsedTokens, ref: date) -> ActivityRule:
+def _build_activity_rule(parsed: _ParsedTokens, ref: date) -> Activity:
     mods = parsed.mods
     kind = parsed.kind
 
-    # --- flexibility -------------------------------------------------
-    default_flex = {
-        "fixed": Flexibility.FIXED,
-        "temp-fixed": Flexibility.FIXED,
-        "todo": Flexibility.FLEXIBLE,
-        "optional": Flexibility.OPTIONAL,
+    # --- scheduling policy -------------------------------------------
+    default_policy = {
+        "fixed": SchedulingPolicy.FIXED,
+        "temp-fixed": SchedulingPolicy.FIXED,
+        "todo": SchedulingPolicy.FLEXIBLE,
+        "optional": SchedulingPolicy.OPTIONAL,
     }[kind]
-    flexibility = default_flex
+    policy = default_policy
     if mods.get("--changeable"):
-        flexibility = Flexibility.CHANGEABLE
+        policy = SchedulingPolicy.CHANGEABLE
     elif mods.get("--flexible"):
-        flexibility = Flexibility.FLEXIBLE
+        policy = SchedulingPolicy.FLEXIBLE
 
     # --- priority ------------------------------------------------------
     default_priority = {
@@ -293,22 +298,37 @@ def _build_activity_rule(parsed: _ParsedTokens, ref: date) -> ActivityRule:
     priority = _priority(mods, default_priority)
 
     # --- recurrence ------------------------------------------------------
+    recurrence = None
+    one_off_date = None
     if kind == "temp-fixed" and "--date" in mods:
-        recurrence = Recurrence(type=RecurrenceType.NONE)
         temp_date = _resolve_dm_to_date(mods["--date"], ref)
+        one_off_date = temp_date.isoformat()
     else:
-        temp_date = None
         if mods.get("--daily"):
             except_days = [_normalize_day(d) for d in mods.get("--except", [])]
-            recurrence = Recurrence(type=RecurrenceType.DAILY, except_days=except_days)
+            recurrence = RecurrenceRule(
+                type=RecurrenceType.DAILY,
+                except_days=except_days,
+            )
         elif parsed.day_flags or "--days" in mods:
             days = list(parsed.day_flags)
             if "--days" in mods:
                 days.extend(_normalize_day(d) for d in mods["--days"])
-            valid_until = _resolve_dm_to_date(mods["--until"], ref).isoformat() if "--until" in mods else None
-            recurrence = Recurrence(type=RecurrenceType.WEEKLY, days_of_week=days, valid_until=valid_until)
+            valid_until = (
+                _resolve_dm_to_date(mods["--until"], ref).isoformat()
+                if "--until" in mods
+                else None
+            )
+            recurrence = RecurrenceRule(
+                type=RecurrenceType.WEEKLY,
+                weekdays=days,
+                end_date=valid_until,
+            )
         else:
-            recurrence = Recurrence(type=RecurrenceType.NONE)
+            recurrence = RecurrenceRule(
+                type=RecurrenceType.ONCE,
+                start_date=ref.isoformat(),
+            )
 
     # --- time constraints ------------------------------------------------
     fixed_interval = _parse_time_range(mods["--time"]) if "--time" in mods else None
@@ -318,34 +338,61 @@ def _build_activity_rule(parsed: _ParsedTokens, ref: date) -> ActivityRule:
         day_tok, time_tok = mods["--due"]
         due_date = _resolve_day_to_date(_normalize_day(day_tok), ref)
         deadline = f"{due_date.isoformat()}T{_pad_time(time_tok)}:00"
-    allowed_windows = [_parse_time_range(mods["--between"])] if "--between" in mods else []
-
-    tc = TimeConstraints(
-        fixed_interval=fixed_interval,
-        allowed_windows=allowed_windows,
-        min_duration_minutes=min_m,
-        max_duration_minutes=max_m,
-        deadline=deadline,
+    allowed_windows = (
+        [_parse_time_range(mods["--between"])] if "--between" in mods else []
     )
-    if temp_date is not None:
-        tc.date = temp_date.isoformat()
+    move_days = (
+        [_normalize_day(mods["--move-to"])] if "--move-to" in mods else []
+    )
 
-    move_options = None
-    if "--move-to" in mods:
-        move_options = MoveOptions(preferred_days=[_normalize_day(mods["--move-to"])])
+    if kind in ("fixed", "temp-fixed") and policy in (
+        SchedulingPolicy.FIXED,
+        SchedulingPolicy.CHANGEABLE,
+    ):
+        interval = fixed_interval or TimeInterval("00:00", "00:00")
+        return FixedActivity(
+            id=parsed.name,
+            name=parsed.name,
+            start_time=interval.start_time,
+            end_time=interval.end_time,
+            date=one_off_date,
+            recurrence=recurrence,
+            priority=priority,
+            availability=Availability(
+                allowed_days=[],
+                allowed_windows=allowed_windows,
+            ),
+            move_preferred_days=move_days,
+            deadline=deadline,
+            scheduling_policy=policy,
+        )
 
-    return ActivityRule(
+    minimum = min_m or 0
+    maximum = max_m or minimum
+    return FlexibleActivity(
         id=parsed.name,
         name=parsed.name,
-        flexibility=flexibility,
+        quota=Quota(
+            min=minimum,
+            max=maximum,
+            period=QuotaPeriod.WEEKLY,
+        ),
+        session=SessionConstraints(
+            min=min(minimum, 60) if minimum else 0,
+            max=maximum if maximum else 0,
+        ),
+        availability=Availability(
+            allowed_days=[],
+            allowed_windows=allowed_windows,
+        ),
         priority=priority,
-        recurrence=recurrence,
-        time_constraints=tc,
-        move_options=move_options,
+        required=policy != SchedulingPolicy.OPTIONAL,
+        deadline=deadline,
+        scheduling_policy=policy,
     )
 
 
-def _build_exception(parsed: _ParsedTokens, ref: date) -> CalendarException:
+def _build_exception(parsed: _ParsedTokens, ref: date) -> ActivityException:
     mods = parsed.mods
     if "--date" not in mods:
         raise CommandParseError("--exception requires --date.")
@@ -354,30 +401,30 @@ def _build_exception(parsed: _ParsedTokens, ref: date) -> CalendarException:
     if mods.get("--cancel") and "--move" in mods:
         raise CommandParseError("--exception cannot combine --cancel and --move.")
     if mods.get("--cancel"):
-        action = ExceptionAction.CANCEL
+        action = OccurrenceAction.CANCEL
         new_date = None
         new_time = None
     elif "--move" in mods:
-        action = ExceptionAction.MOVE
+        action = OccurrenceAction.MOVE
         new_date = _resolve_day_to_date(_normalize_day(mods["--move"]), ref).isoformat()
         new_time = _parse_time_range(mods["--time"]) if "--time" in mods else None
     else:
         raise CommandParseError("--exception requires either --cancel or --move.")
 
-    return CalendarException(
+    return ActivityException(
         id=f"{parsed.name}-{target_date.isoformat()}",
-        rule_id=parsed.name,
-        target_date=target_date.isoformat(),
+        target_activity_id=parsed.name,
+        occurrence_date=target_date.isoformat(),
         action=action,
-        new_date=new_date,
-        new_time=new_time,
+        replacement_date=new_date,
+        replacement_time=new_time,
     )
 
 
 def parse_batch_schedule(
     text: str,
     reference_date: Optional[date] = None,
-) -> List[ActivityRule]:
+) -> List[Activity]:
     """
     Parse a batch schedule file.
 
@@ -399,7 +446,7 @@ def parse_batch_schedule(
 
     ref = reference_date or date.today()
 
-    rules: List[ActivityRule] = []
+    rules: List[Activity] = []
 
     current_name: Optional[str] = None
     current_lines: List[str] = []
@@ -468,7 +515,7 @@ def _parse_batch_event(
     name: str,
     lines: List[str],
     ref: date,
-) -> ActivityRule:
+) -> Activity:
     """
     Parse one event from a batch schedule.
     """
@@ -478,9 +525,9 @@ def _parse_batch_event(
             f"Batch event '{name}' has no schedule."
         )
 
-    day_time_windows: dict[str, TimeWindow] = {}
+    day_time_windows: dict[str, TimeInterval] = {}
 
-    daily_window: Optional[TimeWindow] = None
+    daily_window: Optional[TimeInterval] = None
     except_days: List[str] = []
 
     recurrence_days: List[str] = []
@@ -542,38 +589,36 @@ def _parse_batch_event(
 
     # Daily schedule
     if daily_window is not None:
-        recurrence = Recurrence(
+        recurrence = RecurrenceRule(
             type=RecurrenceType.DAILY,
             except_days=sorted(set(except_days)),
         )
 
-        return ActivityRule(
+        return FixedActivity(
             id=name,
             name=name,
-            flexibility=Flexibility.FIXED,
-            priority=Priority.HIGH,
+            start_time=daily_window.start_time,
+            end_time=daily_window.end_time,
             recurrence=recurrence,
-            time_constraints=TimeConstraints(
-                fixed_interval=daily_window,
-            ),
+            priority=Priority.HIGH,
         )
 
     # Per-weekday schedule
     if day_time_windows:
-        recurrence = Recurrence(
+        recurrence = RecurrenceRule(
             type=RecurrenceType.WEEKLY,
-            days_of_week=recurrence_days,
+            weekdays=recurrence_days,
         )
 
-        return ActivityRule(
+        first_window = next(iter(day_time_windows.values()))
+        return FixedActivity(
             id=name,
             name=name,
-            flexibility=Flexibility.FIXED,
-            priority=Priority.HIGH,
+            start_time=first_window.start_time,
+            end_time=first_window.end_time,
             recurrence=recurrence,
-            time_constraints=TimeConstraints(
-                day_time_windows=day_time_windows,
-            ),
+            day_time_windows=day_time_windows,
+            priority=Priority.HIGH,
         )
 
     raise CommandParseError(

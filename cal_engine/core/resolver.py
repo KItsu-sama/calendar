@@ -41,14 +41,31 @@ def day_code_for(value: date) -> str:
     return ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"][value.weekday()]
 
 
+def next_occurrence(
+    from_date: date,
+    day_code: str,
+    include_from_date: bool = True,
+) -> date:
+    """Return the next date on/after from_date for a weekday code."""
+    weekdays = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+    target = weekdays.index(day_code)
+    delta = (target - from_date.weekday()) % 7
+    if delta == 0 and not include_from_date:
+        delta = 7
+    return from_date + timedelta(days=delta)
+
+
 def _time(value: str) -> tuple[int, int]:
     hour, minute = map(int, value.split(":"))
     return hour, minute
 
 
 def _interval(activity: FixedActivity, on_date: date, source_date: date) -> Interval:
-    start_hour, start_minute = _time(activity.start_time)
-    end_hour, end_minute = _time(activity.end_time)
+    day_window = activity.day_time_windows.get(day_code_for(on_date))
+    start_time = day_window.start_time if day_window else activity.start_time
+    end_time = day_window.end_time if day_window else activity.end_time
+    start_hour, start_minute = _time(start_time)
+    end_hour, end_minute = _time(end_time)
     start = datetime.combine(
         on_date,
         datetime.min.time().replace(hour=start_hour, minute=start_minute),
@@ -100,9 +117,10 @@ def recurrence_dates(
         while candidate <= limit:
             if count is not None and emitted >= count:
                 return
-            if candidate >= start:
+            if candidate >= start and day_code_for(candidate) not in rule.except_days:
                 yield candidate
-            emitted += 1
+            if day_code_for(candidate) not in rule.except_days:
+                emitted += 1
             candidate += timedelta(days=1)
         return
 

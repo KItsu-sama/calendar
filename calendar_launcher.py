@@ -52,7 +52,6 @@ def show_menu():
         print("2. Run CLI Command (Normal)")
         print("3. Run CLI Command (Debug Mode)")
         print("4. Show CLI help")
-        print("5. Open Timetable Editor (use this)")
         print("0. Exit")
         print()
 
@@ -70,9 +69,6 @@ def show_menu():
         elif choice == "4":
             run_calendar("--help")
             input("\nPress Enter to continue...")
-
-        elif choice == "5":
-            run_calendar("group-schedule")
 
         elif choice == "0":
             print("Goodbye.")

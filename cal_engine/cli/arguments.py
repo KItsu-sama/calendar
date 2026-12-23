@@ -27,14 +27,18 @@ V2_COMMANDS = {
     "data",
     "activity",
     "rule",
+    "constraint",
     "exception",
     "schedule",
     "analyze",
     "time",
+    "task",
+    "project",
     "assistant",
     "automation",
     "debug",
     "test",
+    # Future: "activity" subcommands move/copy/split/merge/cancel/history (see command.txt)
 }
 V2_GLOBAL_OPTIONS = {"--load", "--save", "--reference-date", "--automations"}
 
@@ -44,6 +48,8 @@ MUTATION_SUBCOMMANDS = {
     ("activity", "edit"),
     ("activity", "remove"),
     ("activity", "complete"),
+    #NOTE Future: ("activity", "move"), ("activity", "copy"), ("activity", "split"),
+    #         ("activity", "merge"), ("activity", "cancel"), ("activity", "history")
     ("exception", "add"),
     ("exception", "remove"),
     ("data", "backup"),
@@ -127,6 +133,7 @@ def _v2_parser() -> argparse.ArgumentParser:
     _id_argument(activity_remove)
     activity_complete = activity_commands.add_parser("complete")
     _id_argument(activity_complete)
+    #NOTE Future: add activity move/copy/split/merge/cancel/history subparsers here (see command.txt)
 
     # ------------------------------------------------------------------- rule
     rule = commands.add_parser("rule")
@@ -167,6 +174,18 @@ def _v2_parser() -> argparse.ArgumentParser:
     _date_argument(schedule_compare)
     schedule_compare.add_argument("--compare-start", help="Start date (YYYY-MM-DD).")
     schedule_compare.add_argument("--compare-end", help="End date (YYYY-MM-DD).")
+    #NOTE Future schedule subcommands (see command.txt):
+    #   explain — why placed / not placed / prioritized / which constraints prevented
+    #   validate — validate a proposed schedule
+    #   history — schedule change history
+    #   undo — undo a schedule change
+    schedule_explain = schedule_commands.add_parser("explain")
+    _id_argument(schedule_explain)
+    schedule_validate = schedule_commands.add_parser("validate")
+    _date_argument(schedule_validate, required=True)
+    schedule_history = schedule_commands.add_parser("history")
+    schedule_undo = schedule_commands.add_parser("undo")
+    _id_argument(schedule_undo)
 
     # ------------------------------------------------------------------ analyze
     analyze = commands.add_parser("analyze")
@@ -180,6 +199,7 @@ def _v2_parser() -> argparse.ArgumentParser:
         "balance",
         "deadlines",
         "violations",
+        "trends",
         "report",
     ):
         sub = analyze_commands.add_parser(name)
@@ -195,9 +215,21 @@ def _v2_parser() -> argparse.ArgumentParser:
         "aggregate",
         "estimate",
         "distribute",
+        "overlap",
+        "difference",
     ):
         sub = time_commands.add_parser(name)
         _date_argument(sub)
+
+    # ------------------------------------------------------------- constraint
+    constraint = commands.add_parser("constraint")
+    constraint_commands = constraint.add_subparsers(dest="constraint_command", required=True)
+    constraint_commands.add_parser("list")
+    constraint_check = constraint_commands.add_parser("check")
+    _date_argument(constraint_check)
+    constraint_explain = constraint_commands.add_parser("explain")
+    _id_argument(constraint_explain)
+    #NOTE Future: constraint list/check/explain — conditions scheduling must respect (see command.txt)
 
     # ------------------------------------------------------------- assistant
     assistant = commands.add_parser("assistant")
@@ -210,6 +242,8 @@ def _v2_parser() -> argparse.ArgumentParser:
     _id_argument(assistant_explain)
     assistant_commands.add_parser("suggest")
     assistant_commands.add_parser("propose")
+    assistant_task = assistant_commands.add_parser("task")
+    #NOTE Future: assistant task — natural-language task intake (see command.txt)
 
     # ------------------------------------------------------------ automation
     automation = commands.add_parser("automation")
@@ -232,13 +266,18 @@ def _v2_parser() -> argparse.ArgumentParser:
     automation_disable.add_argument(
         "--automations", default="automations.json", help="Automation state JSON path."
     )
+    automation_run = automation_commands.add_parser("run")
+    _id_argument(automation_run)
+    automation_run.add_argument(
+        "--automations", default="automations.json", help="Automation state JSON path."
+    )
     automation_remove = automation_commands.add_parser("remove")
     _id_argument(automation_remove)
     automation_remove.add_argument(
         "--automations", default="automations.json", help="Automation state JSON path."
     )
 
-    # ------------------------------------------------------------------ debug
+    # -------------------------------------------------------------- debug
     debug = commands.add_parser("debug")
     debug_commands = debug.add_subparsers(dest="debug_command", required=True)
     debug_status = debug_commands.add_parser("status")
@@ -250,6 +289,42 @@ def _v2_parser() -> argparse.ArgumentParser:
     debug_explain.add_argument(
         "--target-command", required=True, help="Command to explain."
     )
+    debug_simulate = debug_commands.add_parser("simulate")
+    debug_simulate.add_argument(
+        "--target-command", required=True, help="Command to simulate."
+    )
+    #NOTE Future: debug simulate — simulate a command without applying (see command.txt)
+
+    # ------------------------------------------------------------- task
+    task = commands.add_parser("task")
+    task_commands = task.add_subparsers(dest="task_command", required=True)
+    task_add = task_commands.add_parser("add")
+    _json_argument(task_add)
+    task_edit = task_commands.add_parser("edit")
+    _id_argument(task_edit)
+    _json_argument(task_edit)
+    task_commands.add_parser("list")
+    task_complete = task_commands.add_parser("complete")
+    _id_argument(task_complete)
+    task_defer = task_commands.add_parser("defer")
+    _id_argument(task_defer)
+    task_split = task_commands.add_parser("split")
+    _id_argument(task_split)
+    task_progress = task_commands.add_parser("progress")
+    _id_argument(task_progress)
+    # Future: task add/edit/list/complete/defer/split/progress (see command.txt)
+
+    # ------------------------------------------------------------ project
+    project = commands.add_parser("project")
+    project_commands = project.add_subparsers(dest="project_command", required=True)
+    project_add = project_commands.add_parser("add")
+    _json_argument(project_add)
+    project_commands.add_parser("list")
+    project_status = project_commands.add_parser("status")
+    _id_argument(project_status)
+    project_progress = project_commands.add_parser("progress")
+    _id_argument(project_progress)
+    #NOTE Future: project add/list/status/progress (see command.txt)
 
     # -------------------------------------------------------------------- test
     test = commands.add_parser("test")
@@ -312,14 +387,16 @@ def _v2_parse_date(value: str) -> date:
 # keeps working unchanged alongside the v2 CLI.
 
 from .parser import parse_command as _core_parse_command, parse_day_date as _core_parse_day_date
-from ..core.models import ActivityRule
+from ..core.domain import ActivityException
 
 
 def _activity_from_tokens(tokens: list[str], reference: date) -> tuple:
-    """Parse legacy activity-definition tokens into an (ActivityRule, reference_date)."""
+    """Parse activity-definition tokens into a canonical activity."""
     text = "cal " + " ".join(tokens)
     result = _core_parse_command(text)
-    if isinstance(result, ActivityRule):
+    if isinstance(result, ActivityException):
+        raise ValueError("Expected an activity definition, got an exception.")
+    if not isinstance(result, ActivityException):
         return result, reference
     raise ValueError(f"Expected an activity definition, got {type(result).__name__}")
 

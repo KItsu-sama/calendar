@@ -1,47 +1,161 @@
 Cal-engine command-system map
+
+This file describes the current command surface and the current implementation
+boundaries.  It is not a proposal for a second CLI.
+
 Entry point
 main.py → cal_engine.cli.main(argv) → cli/dispatch.py:_execute_command(argv)
 
 --gui → ui/unified_gui.py (Tkinter)
-otherwise detects a v2 command token → cli/dispatch.py:_run_v2 → argparse subparser → mutation or query handler
-Two parallel data models live side by side
-v1 legacy — core/models.py	v2 — core/domain.py
-Enums	Flexibility (FIXED/CHANGEABLE/FLEXIBLE/OPTIONAL), Priority, RecurrenceType (NONE/DAILY/WEEKLY), ExceptionAction (CANCEL/MOVE/MODIFY)	ActivityType (FIXED/FLEXIBLE/EVENT/EXCEPTION), ActivityStatus, EventKind (DUE/AT), Importance, Priority, RecurrenceType (ONCE/DAILY/WEEKLY/MONTHLY/YEARLY/NONE), OccurrenceAction, QuotaPeriod
-Core objects	TimeWindow, Recurrence, TimeConstraints, MoveOptions, ActivityRule, CalendarException (+ JSON schemas ACTIVITY_RULE_SCHEMA, CALENDAR_EXCEPTION_SCHEMA)	TimeInterval, RecurrenceRule, Quota, SessionConstraints, Availability; FixedActivity, FlexibleActivity, DueEvent, AtEvent, ActivityException, Relationship; Activity = 4-type union; CalendarDocument
-Parsers	cli/parser.py:parse_command() → ActivityRule | CalendarException; parse_batch_schedule()	domain.py:activity_from_dict/exception_from_dict/calendar_document_from_dict
-State used by	state.rules, state.exceptions, state.get_rule(), state.require_rule(), state.add_rule(), state.replace_rule(), state.remove_rule(), state.resolver()	state.activities, state.exceptions, state.relationships, state.get_activity(), state.require_activity(), state.add_activity(), state.replace_activity(), state.remove_activity(), state.add_exception(), state.remove_exception(), state.add_relationship()
-State layer — core/storage.py
-CalendarState(document: CalendarDocument) — v2 only. Validates on construction (validate_calendar_document), persists atomically (temp + os.replace) via load/save/from_dict/to_dict. __init__.py:379 GUI and ui/commands.py call state.rules/.resolver()/.get_rule() — those v1 methods do not exist on CalendarState (referenced by core/operations.py, conflict/, ui/ but unimplemented on the concrete class — a real gap).
+otherwise detects a command token → cli/dispatch.py:_run_v2 → argparse
+subparser → mutation or query handler
+
+`_run_v2` is a historical internal name.  It is the current command router,
+not a separate public command system.
 
 CLI surface — cli/arguments.py (argparse subcommands)
 Global: --load (default data/calendar.json), --save, --automations, --reference-date
 
-Command	Subcommands	Handler
-data	validate, inspect, export, import, backup, restore, migrate	cli/queries.py:_run_data_query / cli/mutations.py:_run_v2_mutation
-activity	add, list, get, edit, remove, complete	queries (list/get) / mutations (add/edit/remove/complete)
-rule	list, check, explain	queries.py (v2 activities)
-exception	add, list, get, remove	queries / mutations
-schedule	show, generate, preview, apply, optimize, reschedule, compare	queries.py via ScheduleResolver(state.document) + core/scheduler.py:allocate_flexible
-analyze	conflicts, feasibility, quota, workload, availability, balance, deadlines, violations, report	core/analysis.py reports
-time	available, occupied, remaining, aggregate, estimate, distribute	queries.py
-assistant	ask, plan, review, explain, suggest, propose	queries.py
-automation	add, list, enable, disable, remove	core/automation.py:AutomationState (separate automations.json)
-debug	status, trace, explain	queries.py
-test	run, list	queries.py (runs pytest)
+# Command taxonomy (see overall tree below)
+# Distinction:
+#   rule     — Recurrence and activity-generation rules.
+#   constraint — Conditions that scheduling must respect.
+#   exception — An explicit deviation from an existing schedule.
+# Example: calendar rule list | calendar constraint check | calendar constraint explain | calendar exception add
+#
+# Separation of schedule subcommands:
+#   generate  — Construct a schedule
+#   preview   — Show proposed changes
+#   apply     — Commit proposed changes
+#   optimize  — Improve an existing schedule
+#   reschedule — Recover after disruptions
+#   compare   — Compare scheduling alternatives
+#
+# schedule explain — Why was this activity placed here? Why wasn't it scheduled?
+#                    Why was another activity prioritized? Which constraints prevented this allocation?
+#
+# analyze trends — comparisons across historical periods:
+#   weekly study workload, changes in available time,
+#   completed vs planned quotas, frequency of schedule disruptions.
+
+Command	Subcommands	Handler / status
+data	validate, inspect, export, import, backup, restore, migrate	queries.py / mutations.py
+activity	add, list, get, edit, remove, complete	queries.py / mutations.py
+rule	list, check, explain	queries.py; currently reads canonical activities
+constraint	list, check, explain	queries.py; parser exists, handlers are placeholders
+exception	add, list, get, remove	queries.py / mutations.py
+schedule	show, generate, preview, apply, optimize, reschedule, compare, explain, validate, history, undo	queries.py; resolver + scheduler
+analyze	conflicts, feasibility, quota, workload, availability, balance, deadlines, violations, trends, report	core/analysis.py reports
+time	available, occupied, remaining, aggregate, estimate, distribute, overlap, difference	queries.py
+task	add, edit, list, complete, defer, split, progress	queries.py; parser exists, handlers are placeholders
+project	add, list, status, progress	queries.py; parser exists, handlers are placeholders
+assistant	ask, plan, review, explain, suggest, propose, task	queries.py
+automation	add, list, enable, disable, run, remove	core/automation.py:AutomationState
+debug	status, trace, explain, simulate	queries.py
+test	run, list	queries.py; runs pytest
 Mutations persist via --save; queries ignore --save. MUTATION_SUBCOMMANDS in arguments.py marks which (activity add/edit/remove/complete, exception add/remove, data backup/restore/migrate, automation add/enable/disable/remove).
 
-Legacy CLI grammar (still routed through v1 parser)
-cli/parser.py — cal --fixed\|--todo\|--optional\|--temp-fixed\|--exception <name> [--daily --time HH:MM-HH:MM --except ... --days ... --move-to ... --min/--max/--duration --due <day> <time> --date D/M --between ... --priority ... --changeable --flexible --cancel] and parse_batch_schedule() (event blocks with daily/except/weekday lines). Used by ui/commands.py:run_command() (GUI command bar: add/remove/change/move/cancel/exception/schedule/free/conflicts/check/preview against legacy ActivityRules).
+Overall tree:
+calendar
+├── activity   add | list | get | edit | move | copy | split | merge | remove | cancel | complete
+├── rule       list | check | explain
+├── constraint list | check | explain
+├── exception  add | list | get | remove
+├── schedule   show | generate | preview | apply | optimize | reschedule | compare | explain | validate | history | undo
+├── analyze    conflicts | feasibility | quota | workload | availability | balance | deadlines | violations | trends | report
+├── time       available | occupied | remaining | aggregate | estimate | distribute | overlap | difference
+├── task       add | edit | list | complete | defer | split | progress
+├── project    add | list | status | progress
+├── assistant  ask | task | plan | review | explain | suggest | propose
+├── automation add | list | enable | disable | run | remove
+├── data       validate | inspect | export | import | backup | restore | migrate
+├── debug      status | trace | explain | simulate
+└── test       run | list
 
-Scheduling / resolution pipeline
-core/resolver.py — ScheduleResolver(document): build_actual_schedule(start, end) expands FixedActivity recurrences, applies exceptions (CANCEL/MOVE/CHANGE_TIME), returns Interval[]; calculate_free_time; recurrence_dates()
-core/scheduler.py — allocate_flexible(fixed, ...) → sessions + Feasibility; fixed_conflicts(); due_event_feasibility()
-core/analysis.py — 8 report functions + full_report()
-core/operations.py (v1 "Phase 6") — add_activity/change_activity/remove_activity/create_exception/preview_activity/conflicts_in_schedule/apply_schedule_changes using legacy rules + conflict/conflict.py:resolve_conflict_locally (DIRECT_ADD / SOLVED_LOCALLY / REQUIRES_AI, ProposedChange MOVE|SHIFT)
-conflict/resolution.py — ResolutionEngine: propose_add/accept/modify/reject with transaction records (core/transactions.py), AI escalation (conflict/ai_escalation.py)
-core/transactional_persistence.py — CoordinatedStore: multi-file atomic commits, snapshots, rollback, recovery journal (.cal_txn/)
-Notable absences / caveats
-No SchedulingPolicy enum exists anywhere in the repo (only override_policy: "never" as config metadata in the GUI).
-state.rules, state.get_rule/require_rule/add_rule/replace_rule/remove_rule, and state.resolver() are referenced throughout the v1/legacy path but are not implemented on core.storage.CalendarState — only the v2 activity/exception/relationship surface exists there.
-cli/special.py: legacy commands (today, week, batch, reset) removed in v2.
-Core data flow: command string → parse_command (v1 grammar) or argparse (v2) → ActivityRule/CalendarException (v1) or Activity/ActivityException (v2) → state mutation (CalendarState.add_activity/replace_activity/remove_activity) → atomic save → JSON output; scheduling queries go through ScheduleResolver(state.document).build_actual_schedule() → allocate_flexible.
+
+Current data flow
+
+CLI:
+argv → argparse → canonical Activity / ActivityException objects
+→ CalendarState mutation → atomic save → JSON output
+
+Scheduling:
+CalendarState.document → ScheduleResolver(document).build_actual_schedule()
+→ allocate_flexible() for flexible activities
+
+Legacy grammar:
+cli/parser.py:parse_command() remains available for the desktop GUI and
+command-string consumers.  It now emits canonical Activity / ActivityException
+objects.
+
+Migration:
+core/storage.CalendarState.load()/from_dict() accepts version-1 JSON and
+converts it through core/migration.py.  CLI data migrate writes the canonical
+version-2 document.
+
+# Future activity commands (design notes)
+#   activity move   — Explicitly move an activity
+#   activity copy   — Duplicate an activity
+#   activity split  — Divide an activity into sessions
+#   activity merge  — Combine compatible activities
+#   activity cancel — Distinguish cancellation from deletion
+#   activity history— Track changes
+#
+# Design consideration — remove / cancel / complete must differ:
+#   remove:   Delete an activity from the calendar.
+#   cancel:   Preserve the activity record but mark it cancelled.
+#   complete: Record successful completion.
+
+Current implementation boundaries
+
+Canonical CLI data model:
+cal_engine/core/domain.py
+  Activity union
+  FixedActivity
+  FlexibleActivity
+  DueEvent
+  AtEvent
+  ActivityException
+  CalendarDocument
+
+Canonical persistence:
+cal_engine/core/storage.py
+  CalendarState(document)
+  activities / exceptions / relationships
+  add_activity / replace_activity / remove_activity
+  add_exception / remove_exception
+  load / save
+
+Canonical schedule expansion:
+cal_engine/core/resolver.py
+  Interval
+  ScheduleResolver(document)
+  recurrence_dates()
+
+The current CLI imports the canonical storage and resolver paths.  The merged
+parser is located at cal_engine/cli/parser.py and emits canonical Activity /
+ActivityException objects.
+
+Remaining legacy boundary
+
+The repository now uses one canonical runtime model:
+
+- core/domain.py contains SchedulingPolicy and the canonical activity types.
+- core/storage.py stores and validates CalendarDocument objects.
+- core/resolver.py expands canonical fixed activities and exceptions.
+- core/operations.py, conflict modules, parser consumers, CLI commands, desktop
+  UI, timetable helpers, and batch imports use canonical objects.
+- core/migration.py is the only runtime import of core/models.py.  It exists
+  solely to parse version-1 JSON into canonical domain objects.
+
+The target architecture is now established:
+
+1. core/domain.py contains scheduling policy and v1 behavior.
+2. cli/parser.py emits canonical Activity objects.
+3. core/operations.py and conflict code use canonical activities.
+4. desktop UI and auxiliary consumers use canonical state.
+5. core/migration.py is the dedicated version-1 persistence boundary.
+6. core/models.py is not used by runtime consumers outside migration.
+
+Legacy JSON may remain an import/migration format.  It should not remain a
+second runtime design.

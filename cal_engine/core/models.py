@@ -1,5 +1,8 @@
 """
-Data model for the `cal` scheduling engine.
+Legacy version-1 data model for migration only.
+
+This module is intentionally isolated from canonical runtime consumers.
+`core/migration.py` is the only module that should import it.
 
 Mirrors the JSON Schema supplied for ActivityRule / CalendarException
 exactly. Dataclasses are the runtime representation; to_dict()/validate()

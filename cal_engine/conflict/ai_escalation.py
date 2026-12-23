@@ -13,13 +13,17 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import List, Optional, Protocol
+from typing import List, Optional, Protocol, Sequence
 
 from jsonschema import validate as _jsonschema_validate
 from jsonschema.exceptions import ValidationError as _SchemaValidationError
 
 from .conflict import LocalSolveResult
-from ..core.models import ActivityRule
+from ..core.domain import (
+    Activity,
+    FixedActivity,
+    FlexibleActivity,
+)
 from ..core.resolver import Interval, ScheduleResolver
 
 # ---------------------------------------------------------------------------
@@ -69,6 +73,10 @@ def _format_schedule_matrix(resolver: ScheduleResolver, start_date: date, end_da
         free = ScheduleResolver.calculate_free_time(day_schedule, day_start, day_end)
 
         entries: List[Interval] = sorted(day_schedule + free, key=lambda i: i.start)
+        activities = {
+            item.id: item
+            for item in resolver.document.activities
+        }
         for entry in entries:
             start_s, end_s = entry.start.strftime("%H:%M"), entry.end.strftime("%H:%M")
             if entry.activity_id == "FREE":
@@ -77,56 +85,82 @@ def _format_schedule_matrix(resolver: ScheduleResolver, start_date: date, end_da
                     "(availability unknown)"
                 )
             else:
-                flex = entry.flexibility.value if entry.flexibility else "?"
-                prio = entry.priority or "?"
+                activity = activities.get(entry.activity_id)
+                flex = (
+                    activity.scheduling_policy.value
+                    if isinstance(activity, FixedActivity)
+                    else activity.scheduling_policy.value
+                    if isinstance(activity, FlexibleActivity)
+                    else "?"
+                )
+                prio = (
+                    activity.priority.value
+                    if isinstance(activity, (FixedActivity, FlexibleActivity))
+                    else "?"
+                )
                 lines.append(f"- {start_s} - {end_s} | {entry.name} [{flex} | Priority: {prio}]")
         lines.append("")
         current += timedelta(days=1)
     return "\n".join(lines).rstrip()
 
 
-def _format_task_pool(task_pool: List[ActivityRule]) -> str:
+def _format_task_pool(task_pool: Sequence[Activity]) -> str:
     if not task_pool:
         return "(none)"
     lines = []
     for idx, task in enumerate(task_pool, start=1):
-        tc = task.time_constraints
-        duration_bits = []
-        if tc.min_duration_minutes is not None:
-            duration_bits.append(f"min {tc.min_duration_minutes}m")
-        if tc.max_duration_minutes is not None:
-            duration_bits.append(f"max {tc.max_duration_minutes}m")
+        if not isinstance(task, FlexibleActivity):
+            continue
+        duration_bits = [
+            f"min {task.quota.min}m",
+            f"max {task.quota.max}m",
+        ]
         lines.append(f"{idx}. {task.name}")
         lines.append(f"   - ID: {task.id}")
         if duration_bits:
             lines.append(f"   - Duration: {', '.join(duration_bits)}")
-        lines.append(f"   - Flexibility: {task.flexibility.value}")
-        if tc.deadline:
-            lines.append(f"   - Deadline: {tc.deadline}")
+        lines.append(f"   - Policy: {task.scheduling_policy.value}")
+        if task.deadline:
+            lines.append(f"   - Deadline: {task.deadline}")
         lines.append(f"   - Priority: {task.priority.value}")
-        if tc.allowed_windows:
-            windows = ", ".join(f"{w.start_time}-{w.end_time}" for w in tc.allowed_windows)
+        if task.availability.allowed_windows:
+            windows = ", ".join(
+                f"{w.start_time}-{w.end_time}"
+                for w in task.availability.allowed_windows
+            )
             lines.append(f"   - Allowed Windows: {windows}")
         lines.append("")
     return "\n".join(lines).rstrip()
 
 
-def _format_conflict_analysis(conflicts: List[Interval]) -> str:
+def _format_conflict_analysis(
+    conflicts: List[Interval],
+    resolver: ScheduleResolver,
+) -> str:
     if not conflicts:
         return "(none)"
     lines = ["Direct overlap detected with:"]
+    activities = {
+        item.id: item
+        for item in resolver.document.activities
+    }
     for c in conflicts:
-        flex = c.flexibility.value if c.flexibility else "?"
+        activity = activities.get(c.activity_id)
+        flex = (
+            activity.scheduling_policy.value
+            if isinstance(activity, (FixedActivity, FlexibleActivity))
+            else "?"
+        )
         lines.append(f"- {c.name} ({c.start.strftime('%H:%M')} - {c.end.strftime('%H:%M')}) [{flex}]")
     return "\n".join(lines)
 
 
 def build_conflict_prompt(
     resolver: ScheduleResolver,
-    new_rule: ActivityRule,
+    new_rule: FixedActivity,
     on_date: date,
     conflicts: List[Interval],
-    task_pool: Optional[List[ActivityRule]] = None,
+    task_pool: Optional[Sequence[Activity]] = None,
     window_days: int = 7,
 ) -> str:
     """Assemble the full deterministic escalation prompt (never a minimal
@@ -135,8 +169,14 @@ def build_conflict_prompt(
     window_start = on_date
     window_end = on_date + timedelta(days=window_days - 1)
 
-    new_window = new_rule.time_constraints.fixed_interval
-    new_time_str = f"{new_window.start_time} - {new_window.end_time}" if new_window else "(unspecified)"
+    day_window = new_rule.day_time_windows.get(
+        on_date.strftime("%a").upper()[:3]
+    )
+    new_time_str = (
+        f"{day_window.start_time} - {day_window.end_time}"
+        if day_window
+        else f"{new_rule.start_time} - {new_rule.end_time}"
+    )
 
     parts = [
         "=" * 80,
@@ -159,11 +199,11 @@ def build_conflict_prompt(
         "[NEW PROPOSED ACTIVITY]",
         f"- Name: {new_rule.name}",
         f"- Requested Window: {on_date.strftime('%A')} {new_time_str}",
-        f"- Flexibility: {new_rule.flexibility.value}",
+        f"- Policy: {new_rule.scheduling_policy.value}",
         f"- Priority: {new_rule.priority.value}",
         "",
         "[CONFLICT ANALYSIS]",
-        _format_conflict_analysis(conflicts),
+        _format_conflict_analysis(conflicts, resolver),
         "",
         _RULES_AND_HIERARCHY,
         "",
@@ -175,14 +215,13 @@ def build_conflict_prompt(
 
 def build_schedule_review_prompt(
     resolver: ScheduleResolver,
-    rules: List[ActivityRule],
+    rules: List[Activity],
     exceptions: list,
     reference_date: date,
 ) -> str:
     """Build a whole-calendar AI review prompt for the smallest useful window."""
     has_dated_items = any(
-        rule.recurrence.type.value == "NONE"
-        and rule.time_constraints.date
+        isinstance(rule, FixedActivity) and rule.date
         for rule in rules
     )
     use_month_window = has_dated_items or bool(exceptions)
@@ -218,8 +257,7 @@ def build_schedule_review_prompt(
 
     unplaced = [
         rule for rule in rules
-        if rule.time_constraints.fixed_interval is None
-        and not rule.time_constraints.day_time_windows
+        if isinstance(rule, FlexibleActivity)
     ]
 
     rules_text = (
@@ -371,11 +409,11 @@ class AIEscalationResult:
 
 def escalate_to_ai(
     resolver: ScheduleResolver,
-    new_rule: ActivityRule,
+    new_rule: FixedActivity,
     on_date: date,
     local_result: LocalSolveResult,
     llm_client: LLMClient,
-    task_pool: Optional[List[ActivityRule]] = None,
+    task_pool: Optional[Sequence[Activity]] = None,
     window_days: int = 7,
     max_repair_attempts: int = 1,
 ) -> AIEscalationResult:

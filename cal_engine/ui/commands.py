@@ -38,7 +38,7 @@ from ..cli.arguments import _activity_from_tokens, _direct_parser, _parse_cli_da
 from ..cli.errors import CLIError
 from ..cli.mutations import _updated_rule
 from ..cli.queries import _query_range
-from ..core.models import ExceptionAction
+from ..core.domain import OccurrenceAction
 from ..core.operations import (
     OperationError,
     add_activity,
@@ -50,6 +50,7 @@ from ..core.operations import (
 )
 from ..cli.parser import CommandParseError, parse_day_date, parse_time_range
 from ..core.storage import CalendarState, StorageError
+from ..core.resolver import ScheduleResolver
 from ..groups.group_schedule import is_generated_rule_id
 
 MUTATIONS = {"add", "remove", "change", "move", "cancel", "exception"}
@@ -123,9 +124,9 @@ def _tokens(text: str) -> list[str]:
 
 def _resolve(state: CalendarState, token: str) -> str:
     """An ID, or a name that matches exactly one activity."""
-    if state.get_rule(token):
+    if state.get_activity(token):
         return token
-    matches = [r for r in state.rules if r.name.casefold() == token.casefold()]
+    matches = [r for r in state.activities if r.name.casefold() == token.casefold()]
     if len(matches) == 1:
         return matches[0].id
     if len(matches) > 1:
@@ -164,26 +165,26 @@ def _mutate(action: str, rest: list[str], state: CalendarState, reference: date)
         if action == "--remove":
             result = remove_activity(state, args.name)
         elif action == "--change":
-            updated = _updated_rule(state.require_rule(args.name), args, reference)
+            updated = _updated_rule(state.require_activity(args.name), args, reference)
             target = _parse_cli_date(args.date, reference) if args.date else None
             result = change_activity(state, updated, reference, target)
         else:
             source = _source_date(state, args, reference)
             if action == "--move":
-                result = create_exception(state, args.name, ExceptionAction.MOVE, source, parse_day_date(args.to, source))
+                result = create_exception(state, args.name, OccurrenceAction.MOVE, source, parse_day_date(args.to, source))
             elif action == "--cancel":
-                result = create_exception(state, args.name, ExceptionAction.CANCEL, source)
+                result = create_exception(state, args.name, OccurrenceAction.CANCEL, source)
             else:
                 if args.cancel and args.destination:
                     raise CLIError("exception can’t combine --cancel and --move.")
                 if args.cancel:
-                    result = create_exception(state, args.name, ExceptionAction.CANCEL, source)
+                    result = create_exception(state, args.name, OccurrenceAction.CANCEL, source)
                 elif args.destination:
                     window = parse_time_range(args.time) if args.time else None
-                    result = create_exception(state, args.name, ExceptionAction.MOVE, source,
+                    result = create_exception(state, args.name, OccurrenceAction.MOVE, source,
                                               parse_day_date(args.destination, source), window)
                 elif args.time:
-                    result = create_exception(state, args.name, ExceptionAction.MODIFY, source, source,
+                    result = create_exception(state, args.name, OccurrenceAction.CHANGE_TIME, source, source,
                                               parse_time_range(args.time))
                 else:
                     raise CLIError("exception needs --cancel, --move DAY or --time HH:MM-HH:MM.")
@@ -193,7 +194,7 @@ def _mutate(action: str, rest: list[str], state: CalendarState, reference: date)
                                            "On the command line, --generate-prompt writes the prompt for it.",
                              action=result.action, activity_id=result.activity_id)
     focus = None
-    for item in result.state.resolver().build_actual_schedule(reference, reference + timedelta(days=60)):
+    for item in ScheduleResolver(result.state.document).build_actual_schedule(reference, reference + timedelta(days=60)):
         if item.activity_id == result.activity_id:
             focus = item.start.date()
             break
@@ -210,19 +211,20 @@ def _query(action: str, rest: list[str], state: CalendarState, reference: date) 
     else:
         start, end = _query_range(args, reference)
     if action == "--schedule":
-        items = state.resolver().build_actual_schedule(start, end)
+        items = ScheduleResolver(state.document).build_actual_schedule(start, end)
         lines = [f"{_when(i)}  {i.name}" for i in sorted(items, key=lambda i: i.start)]
         return CommandResult(True, "\n".join(lines) or "Nothing scheduled.", focus=start)
     if action == "--free":
         window = (datetime.combine(start, datetime.min.time()), datetime.combine(end + timedelta(days=1), datetime.min.time()))
-        resolver = state.resolver()
+        resolver = ScheduleResolver(state.document)
         free = resolver.calculate_free_time(resolver.build_actual_schedule(start, end), *window)
         lines = [f"{_when(i)}  ({int((i.end - i.start).total_seconds() // 60)} min)" for i in free]
         return CommandResult(True, "\n".join(lines) or "No free time.", focus=start)
     found = conflicts_in_schedule(state, start, end)
     if args.time:
         window = parse_time_range(args.time)
-        lo, hi = (int(p) for p in window.start_time.split(":")), (int(p) for p in window.end_time.split(":"))
+        lo = tuple(int(p) for p in window.start_time.split(":"))
+        hi = tuple(int(p) for p in window.end_time.split(":"))
         lo_min, hi_min = lo[0] * 60 + lo[1], hi[0] * 60 + hi[1]
         found = [c for c in found
                  if datetime.fromisoformat(c["overlap_start"]).hour * 60 + datetime.fromisoformat(c["overlap_start"]).minute < hi_min

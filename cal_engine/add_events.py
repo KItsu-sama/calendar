@@ -7,16 +7,13 @@ sys.path.insert(0, r'd:\cal-engine (1)\cal_engine')
 
 from cal_engine.core.storage import CalendarState, StorageError
 from cal_engine.core.operations import add_activity
-from cal_engine.core.models import (
-    ActivityRule,
+from cal_engine.core.domain import (
+    FixedActivity,
     Priority,
-    Flexibility,
-    Recurrence,
+    RecurrenceRule,
     RecurrenceType,
-    TimeConstraints,
-    TimeWindow,
+    SchedulingPolicy,
 )
-from cal_engine.core.domain import TimeInterval
 
 
 def create_activity_rule(
@@ -26,30 +23,25 @@ def create_activity_rule(
     start_time: str,
     end_time: str,
     target_date: date,
-) -> ActivityRule:
-    """Create an ActivityRule for a one-time event on target_date."""
+) -> FixedActivity:
+    """Create a canonical fixed activity for a one-time event."""
     # Calculate end datetime: start_time + duration
     hour, minute = map(int, start_time.split(":"))
     start_dt = datetime.combine(target_date, datetime.min.time().replace(hour=hour, minute=minute))
     
-    # Duration based on typical patterns - but we'll use TimeWindow
-    # For fixed interval activities
-    tw = TimeWindow(start_time=start_time, end_time=end_time)
-    time_constraints = TimeConstraints(fixed_interval=tw)
-    
-    rule = ActivityRule(
+    rule = FixedActivity(
         id=activity_id,
         name=name,
-        flexibility=Flexibility.FIXED,
+        start_time=start_time,
+        end_time=end_time,
+        date=target_date.isoformat(),
         priority=priority,
-        recurrence=Recurrence(
+        recurrence=RecurrenceRule(
             type=RecurrenceType.ONCE,
-            days_of_week=[],
-            valid_from=target_date.isoformat(),
-            valid_until=target_date.isoformat(),
+            start_date=target_date.isoformat(),
+            end_date=target_date.isoformat(),
         ),
-        time_constraints=time_constraints,
-        move_options=None,
+        scheduling_policy=SchedulingPolicy.FIXED,
     )
     return rule
 
