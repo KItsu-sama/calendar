@@ -192,7 +192,7 @@ def _rule_entry(activity) -> dict:
             "name": activity.name,
             "kind": "quota_rule",
             "quota": f"{activity.quota.min}-{activity.quota.max} {activity.quota.period.value}",
-            "session": f"{activity.session.min}-{activity.session.min if False else activity.session.max} min",
+            "session": f"{activity.session.min}-{activity.session.max} min",
             "priority": activity.priority.value,
             "required": activity.required,
             "status": activity.status.value,

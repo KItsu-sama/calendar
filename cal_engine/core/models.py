@@ -12,14 +12,16 @@ from storage) is guaranteed schema-valid.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from enum import Enum
 from typing import List, Optional
 
 from jsonschema import validate as _jsonschema_validate
 from jsonschema.exceptions import ValidationError  # noqa: F401 - public re-export
 
-DAY_NAMES = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+from .time_utils import next_weekday
 
+DAY_NAMES = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
 
 class Flexibility(str, Enum):
     FIXED = "FIXED"
@@ -27,25 +29,21 @@ class Flexibility(str, Enum):
     FLEXIBLE = "FLEXIBLE"
     OPTIONAL = "OPTIONAL"
 
-
 class Priority(str, Enum):
     CRITICAL = "CRITICAL"
     HIGH = "HIGH"
     NORMAL = "NORMAL"
     LOW = "LOW"
 
-
 class RecurrenceType(str, Enum):
     NONE = "NONE"
     DAILY = "DAILY"
     WEEKLY = "WEEKLY"
 
-
 class ExceptionAction(str, Enum):
     CANCEL = "CANCEL"
     MOVE = "MOVE"
     MODIFY = "MODIFY"
-
 
 @dataclass
 class TimeWindow:
@@ -54,7 +52,6 @@ class TimeWindow:
 
     def to_dict(self) -> dict:
         return {"start_time": self.start_time, "end_time": self.end_time}
-
 
 @dataclass
 class Recurrence:
@@ -75,7 +72,6 @@ class Recurrence:
         if self.valid_until:
             d["valid_until"] = self.valid_until
         return d
-
 
 @dataclass
 class TimeConstraints:
@@ -121,14 +117,12 @@ class TimeConstraints:
             d["date"] = self.date
         return d
 
-
 @dataclass
 class MoveOptions:
     preferred_days: List[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {"preferred_days": self.preferred_days} if self.preferred_days else {}
-
 
 @dataclass
 class ActivityRule:
@@ -159,7 +153,6 @@ class ActivityRule:
             d["group_ids"] = list(self.group_ids)
         return d
 
-
 @dataclass
 class CalendarException:
     id: str
@@ -182,13 +175,9 @@ class CalendarException:
             d["new_time"] = self.new_time.to_dict()
         return d
 
-
-
-
 def time_window_from_dict(data: dict) -> TimeWindow:
     """Build a TimeWindow from its schema representation."""
     return TimeWindow(start_time=data["start_time"], end_time=data["end_time"])
-
 
 def time_constraints_from_dict(data: dict) -> TimeConstraints:
     """Build TimeConstraints from JSON-compatible data."""
@@ -216,7 +205,6 @@ def time_constraints_from_dict(data: dict) -> TimeConstraints:
         date=data.get("date"),
     )
 
-
 def activity_rule_from_dict(data: dict) -> ActivityRule:
     """Rehydrate a schema-valid ActivityRule from JSON-compatible data."""
     recurrence_data = data["recurrence"]
@@ -239,7 +227,6 @@ def activity_rule_from_dict(data: dict) -> ActivityRule:
         else None,
         group_ids=list(data.get("group_ids", [])),
     )
-
 
 def calendar_exception_from_dict(data: dict) -> CalendarException:
     """Rehydrate a schema-valid CalendarException from JSON-compatible data."""
@@ -345,25 +332,21 @@ CALENDAR_EXCEPTION_SCHEMA = {
     "$ref": "#/definitions/CalendarException",
 }
 
-
 def validate_activity_rule(rule: ActivityRule) -> None:
     """Raises jsonschema.ValidationError if the rule doesn't match the schema."""
     _jsonschema_validate(instance=rule.to_dict(), schema=ACTIVITY_RULE_SCHEMA)
-
 
 def validate_calendar_exception(exc: CalendarException) -> None:
     """Raises jsonschema.ValidationError if the exception doesn't match the schema."""
     _jsonschema_validate(instance=exc.to_dict(), schema=CALENDAR_EXCEPTION_SCHEMA)
 
-
 def day_code_for(d: date) -> str:
     """Return the day code (0=Monday, 6=Sunday) for a given date."""
     return str((d.weekday() + 1) % 7)
 
-
 def next_occurrence(from_date: date, day_code: str, include_from_date: bool = True) -> date:
     """Return the next date matching the given day code.
-    
+
     day_code: string digit 0-6 where 0=Monday, 6=Sunday
     """
     target = int(day_code)
@@ -375,8 +358,4 @@ def next_occurrence(from_date: date, day_code: str, include_from_date: bool = Tr
     # day_code 0 = Monday -> weekday 0
     # day_code 6 = Sunday -> weekday 6
     # So day_code == weekday directly
-    current_weekday = from_date.weekday()
-    days_ahead = (target - current_weekday) % 7
-    if days_ahead == 0 and not include_from_date:
-        days_ahead = 7
-    return from_date + __import__('datetime').timedelta(days=days_ahead)
+    return next_weekday(from_date, target, include_from_date)

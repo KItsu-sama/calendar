@@ -12,23 +12,19 @@ from typing import Any, Optional
 from jsonschema import validate as _jsonschema_validate
 from jsonschema.exceptions import ValidationError
 
-
 class ActivityType(str, Enum):
     FIXED = "fixed"
     FLEXIBLE = "flexible"
     EVENT = "event"
     EXCEPTION = "exception"
 
-
 class ActivityStatus(str, Enum):
     ACTIVE = "active"
     INACTIVE = "inactive"
 
-
 class EventKind(str, Enum):
     DUE = "due"
     AT = "at"
-
 
 class Importance(str, Enum):
     LOW = "low"
@@ -36,20 +32,17 @@ class Importance(str, Enum):
     HIGH = "high"
     CRITICAL = "critical"
 
-
 class Priority(str, Enum):
     LOW = "low"
     NORMAL = "normal"
     HIGH = "high"
     CRITICAL = "critical"
 
-
 class SchedulingPolicy(str, Enum):
     FIXED = "fixed"
     CHANGEABLE = "changeable"
     FLEXIBLE = "flexible"
     OPTIONAL = "optional"
-
 
 class RecurrenceType(str, Enum):
     ONCE = "once"
@@ -59,12 +52,10 @@ class RecurrenceType(str, Enum):
     YEARLY = "yearly"
     NONE = "none"  # For fixed activities that do not recur
 
-
 class OccurrenceAction(str, Enum):
     CANCEL = "cancel"
     MOVE = "move"
     CHANGE_TIME = "change_time"
-
 
 class QuotaPeriod(str, Enum):
     DAILY = "daily"
@@ -73,10 +64,8 @@ class QuotaPeriod(str, Enum):
     YEARLY = "yearly"
     CUSTOM = "custom"
 
-
 class DomainValidationError(ValueError):
     """The v2 domain object cannot be represented safely."""
-
 
 @dataclass
 class TimeInterval:
@@ -85,7 +74,6 @@ class TimeInterval:
 
     def to_dict(self) -> dict:
         return {"start_time": self.start_time, "end_time": self.end_time}
-
 
 @dataclass
 class RecurrenceRule:
@@ -120,7 +108,6 @@ class RecurrenceRule:
             data["time_interval"] = self.time_interval.to_dict()
         return data
 
-
 @dataclass
 class Quota:
     min: int
@@ -137,7 +124,6 @@ class Quota:
             data["end_date"] = self.end_date
         return data
 
-
 @dataclass
 class SessionConstraints:
     min: int
@@ -145,7 +131,6 @@ class SessionConstraints:
 
     def to_dict(self) -> dict:
         return {"min": self.min, "max": self.max}
-
 
 @dataclass
 class Availability:
@@ -165,7 +150,6 @@ class Availability:
         if self.end_date:
             data["end_date"] = self.end_date
         return data
-
 
 @dataclass
 class FixedActivity:
@@ -219,7 +203,6 @@ class FixedActivity:
             data["metadata"] = dict(self.metadata)
         return data
 
-
 @dataclass
 class FlexibleActivity:
     id: str
@@ -258,7 +241,6 @@ class FlexibleActivity:
             data["metadata"] = dict(self.metadata)
         return data
 
-
 @dataclass
 class DueEvent:
     id: str
@@ -288,7 +270,6 @@ class DueEvent:
             data["metadata"] = dict(self.metadata)
         return data
 
-
 @dataclass
 class AtEvent:
     id: str
@@ -316,7 +297,6 @@ class AtEvent:
             data["metadata"] = dict(self.metadata)
         return data
 
-
 @dataclass
 class ActivityException:
     id: str
@@ -341,7 +321,6 @@ class ActivityException:
             data["replacement_date"] = self.replacement_date
         return data
 
-
 @dataclass
 class Relationship:
     parent_id: str
@@ -350,7 +329,6 @@ class Relationship:
 
     def to_dict(self) -> dict:
         return {"parent_id": self.parent_id, "child_id": self.child_id, "kind": self.kind}
-
 
 @dataclass
 class CalendarDocument:
@@ -369,13 +347,10 @@ class CalendarDocument:
             "relationships": [item.to_dict() for item in self.relationships],
         }
 
-
 Activity = FixedActivity | FlexibleActivity | DueEvent | AtEvent
-
 
 def _time_interval_from_dict(data: dict) -> TimeInterval:
     return TimeInterval(start_time=data["start_time"], end_time=data["end_time"])
-
 
 def _availability_from_dict(data: dict) -> Availability:
     return Availability(
@@ -387,7 +362,6 @@ def _availability_from_dict(data: dict) -> Availability:
         start_date=data.get("start_date"),
         end_date=data.get("end_date"),
     )
-
 
 def _recurrence_from_dict(data: dict) -> RecurrenceRule:
     interval = data.get("time_interval")
@@ -403,7 +377,6 @@ def _recurrence_from_dict(data: dict) -> RecurrenceRule:
         except_days=list(data.get("except_days", [])),
         time_interval=_time_interval_from_dict(interval) if interval else None,
     )
-
 
 def activity_from_dict(data: dict) -> Activity:
     activity_type = ActivityType(data["type"])
@@ -481,7 +454,6 @@ def activity_from_dict(data: dict) -> Activity:
         )
     raise DomainValidationError(f"Unsupported activity type: {activity_type.value}")
 
-
 def exception_from_dict(data: dict) -> ActivityException:
     replacement_time = data.get("replacement_time")
     return ActivityException(
@@ -494,7 +466,6 @@ def exception_from_dict(data: dict) -> ActivityException:
         else None,
         replacement_date=data.get("replacement_date"),
     )
-
 
 def calendar_document_from_dict(data: dict) -> CalendarDocument:
     if data.get("version") != 2:
@@ -515,7 +486,6 @@ def calendar_document_from_dict(data: dict) -> CalendarDocument:
         version=2,
     )
 
-
 DOMAIN_SCHEMA = {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
@@ -528,7 +498,6 @@ DOMAIN_SCHEMA = {
     "required": ["version", "activities", "exceptions", "relationships"],
 }
 
-
 def validate_calendar_document(document: CalendarDocument) -> None:
     """Validate a v2 document and its cross-object invariants."""
     try:
@@ -539,6 +508,7 @@ def validate_calendar_document(document: CalendarDocument) -> None:
     activity_ids = {item.id for item in document.activities}
     if len(activity_ids) != len(document.activities):
         raise DomainValidationError("Activity IDs must be unique.")
+    activity_by_id = {item.id: item for item in document.activities}
 
     exception_ids = {item.id for item in document.exceptions}
     if len(exception_ids) != len(document.exceptions):
@@ -621,11 +591,7 @@ def validate_calendar_document(document: CalendarDocument) -> None:
             raise DomainValidationError(
                 f"Exception '{item.id}' has an invalid replacement time."
             )
-        target = next(
-            activity
-            for activity in document.activities
-            if activity.id == item.target_activity_id
-        )
+        target = activity_by_id[item.target_activity_id]
         if not isinstance(target, FixedActivity):
             raise DomainValidationError(
                 f"Exception '{item.id}' targets a non-fixed activity."
@@ -666,12 +632,8 @@ def validate_calendar_document(document: CalendarDocument) -> None:
                 f"Relationship '{item.parent_id}->{item.child_id}' targets "
                 "an unknown activity."
             )
-        parent = next(
-            activity for activity in document.activities if activity.id == item.parent_id
-        )
-        child = next(
-            activity for activity in document.activities if activity.id == item.child_id
-        )
+        parent = activity_by_id[item.parent_id]
+        child = activity_by_id[item.child_id]
         if not isinstance(parent, DueEvent) or not isinstance(child, FlexibleActivity):
             raise DomainValidationError(
                 "Relationships must connect a due event to a flexible activity."
@@ -685,19 +647,11 @@ def validate_calendar_document(document: CalendarDocument) -> None:
     for item in document.activities:
         if isinstance(item, DueEvent):
             for child_id in item.children:
-                child = next(
-                    (
-                        activity
-                        for activity in document.activities
-                        if activity.id == child_id
-                    ),
-                    None,
-                )
+                child = activity_by_id.get(child_id)
                 if child is None or not isinstance(child, FlexibleActivity):
                     raise DomainValidationError(
                         f"Due event '{item.id}' has invalid child '{child_id}'."
                     )
-
 
 def _valid_time(value: str) -> bool:
     try:
@@ -706,13 +660,11 @@ def _valid_time(value: str) -> bool:
         return False
     return 0 <= hour <= 23 and 0 <= minute <= 59
 
-
 def _validate_time_interval(interval: TimeInterval, activity_id: str) -> None:
     if not _valid_time(interval.start_time) or not _valid_time(interval.end_time):
         raise DomainValidationError(
             f"Activity '{activity_id}' has an invalid time interval."
         )
-
 
 def _validate_availability(availability: Availability, activity_id: str) -> None:
     allowed = {"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"}
@@ -723,7 +675,6 @@ def _validate_availability(availability: Availability, activity_id: str) -> None
     for interval in availability.allowed_windows:
         _validate_time_interval(interval, activity_id)
 
-
 def _require_date(value: str, field_name: str) -> None:
     try:
         from datetime import date
@@ -731,7 +682,6 @@ def _require_date(value: str, field_name: str) -> None:
         date.fromisoformat(value)
     except (AttributeError, ValueError):
         raise DomainValidationError(f"{field_name} must be YYYY-MM-DD.") from None
-
 
 def _require_datetime(value: str, field_name: str) -> None:
     try:
@@ -742,7 +692,6 @@ def _require_datetime(value: str, field_name: str) -> None:
         raise DomainValidationError(
             f"{field_name} must be an ISO date-time."
         ) from None
-
 
 def _validate_recurrence(recurrence: RecurrenceRule, activity_id: str) -> None:
     if recurrence.start_date:

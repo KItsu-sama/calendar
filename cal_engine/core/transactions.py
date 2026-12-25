@@ -9,25 +9,23 @@ from pathlib import Path
 from typing import Optional
 
 from jsonschema import validate as _jsonschema_validate
+from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
+from .persistence import JsonlError, append_jsonl, read_jsonl
 from .resolver import ScheduleResolver
 
 _SHA256_PATTERN = r"^[0-9a-f]{64}$"
 _TIMESTAMP_PATTERN = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
 
-
 class TransactionError(ValueError):
     """A transaction record or transaction log is invalid."""
-
 
 def canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
-
 def digest_state(value: object) -> str:
     """Return a stable SHA-256 digest for any JSON-compatible state object."""
     return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
-
 
 def schedule_state_snapshot(
     resolver: ScheduleResolver, start_date: date, end_date: date
@@ -51,14 +49,11 @@ def schedule_state_snapshot(
         "schedule": [item.to_dict() for item in resolver.build_actual_schedule(start_date, end_date)],
     }
 
-
 def digest_schedule_state(resolver: ScheduleResolver, start_date: date, end_date: date) -> str:
     return digest_state(schedule_state_snapshot(resolver, start_date, end_date))
 
-
 def utc_timestamp() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-
 
 _TRANSACTION_SCHEMA = {
     "type": "object",
@@ -133,7 +128,6 @@ _TRANSACTION_SCHEMA = {
     ],
 }
 
-
 @dataclass
 class TransactionRecord:
     transaction_id: str
@@ -174,13 +168,11 @@ class TransactionRecord:
             final_accepted_schedule_digest=data["final_accepted_schedule_digest"],
         )
 
-
 def validate_transaction_record(data: dict) -> None:
     try:
         _jsonschema_validate(instance=data, schema=_TRANSACTION_SCHEMA)
-    except Exception as error:
+    except JsonSchemaValidationError as error:
         raise TransactionError(f"Invalid transaction record: {error}") from None
-
 
 class TransactionLog:
     """Append-only JSONL log. A later line supersedes an earlier feedback state."""
@@ -194,26 +186,26 @@ class TransactionLog:
         if self.path is None:
             return
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(data, sort_keys=True) + "\n")
+            append_jsonl(self.path, data)
         except OSError as error:
             raise TransactionError(f"Could not append transaction log '{self.path}': {error}") from None
 
     def read_all(self) -> list[TransactionRecord]:
-        if self.path is None or not self.path.exists():
+        if self.path is None:
             return []
         try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
-        except OSError as error:
+            lines = read_jsonl(self.path)
+        except JsonlError as error:
+            if error.line_number is not None:
+                raise TransactionError(
+                    f"Invalid transaction log line {error.line_number}: {error}"
+                ) from None
             raise TransactionError(f"Could not read transaction log '{self.path}': {error}") from None
         records: list[TransactionRecord] = []
-        for number, line in enumerate(lines, start=1):
-            if not line.strip():
-                continue
+        for number, data in lines:
             try:
-                records.append(TransactionRecord.from_dict(json.loads(line)))
-            except (json.JSONDecodeError, TransactionError) as error:
+                records.append(TransactionRecord.from_dict(data))
+            except (TransactionError, KeyError, TypeError, ValueError) as error:
                 raise TransactionError(f"Invalid transaction log line {number}: {error}") from None
         return records
 

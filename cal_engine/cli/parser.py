@@ -31,8 +31,10 @@ from __future__ import annotations
 import re
 import shlex
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 from typing import List, Optional, Tuple, Union
+
+from ..core.time_utils import next_weekday
 
 from ..scheduling.duration import DurationParseError, parse_duration_minutes
 from ..core.domain import (
@@ -122,9 +124,7 @@ def _pad_time(t: str) -> str:
 
 
 def _resolve_day_to_date(day_code: str, reference_date: date) -> date:
-    target_idx = _WEEKDAY_INDEX[day_code]
-    delta = (target_idx - reference_date.weekday()) % 7
-    return reference_date + timedelta(days=delta)
+    return next_weekday(reference_date, _WEEKDAY_INDEX[day_code])
 
 
 def _resolve_dm_to_date(token: str, reference_date: date) -> date:

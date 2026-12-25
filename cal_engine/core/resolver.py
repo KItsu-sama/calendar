@@ -12,7 +12,7 @@ from .domain import (
     RecurrenceRule,
     RecurrenceType,
 )
-
+from .time_utils import next_weekday, subtract_interval_blocks, time_window
 
 @dataclass
 class Interval:
@@ -31,15 +31,12 @@ class Interval:
             "source_date": self.source_date,
         }
 
-
 def _parse_date(value: str) -> date:
     return date.fromisoformat(value)
-
 
 def day_code_for(value: date) -> str:
     """Return the three-letter weekday code for a date."""
     return ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"][value.weekday()]
-
 
 def next_occurrence(
     from_date: date,
@@ -49,33 +46,13 @@ def next_occurrence(
     """Return the next date on/after from_date for a weekday code."""
     weekdays = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
     target = weekdays.index(day_code)
-    delta = (target - from_date.weekday()) % 7
-    if delta == 0 and not include_from_date:
-        delta = 7
-    return from_date + timedelta(days=delta)
-
-
-def _time(value: str) -> tuple[int, int]:
-    hour, minute = map(int, value.split(":"))
-    return hour, minute
-
+    return next_weekday(from_date, target, include_from_date)
 
 def _interval(activity: FixedActivity, on_date: date, source_date: date) -> Interval:
     day_window = activity.day_time_windows.get(day_code_for(on_date))
     start_time = day_window.start_time if day_window else activity.start_time
     end_time = day_window.end_time if day_window else activity.end_time
-    start_hour, start_minute = _time(start_time)
-    end_hour, end_minute = _time(end_time)
-    start = datetime.combine(
-        on_date,
-        datetime.min.time().replace(hour=start_hour, minute=start_minute),
-    )
-    end = datetime.combine(
-        on_date,
-        datetime.min.time().replace(hour=end_hour, minute=end_minute),
-    )
-    if end <= start:
-        end += timedelta(days=1)
+    start, end = time_window(on_date, start_time, end_time)
     return Interval(
         start=start,
         end=end,
@@ -84,13 +61,11 @@ def _interval(activity: FixedActivity, on_date: date, source_date: date) -> Inte
         source_date=source_date.isoformat(),
     )
 
-
 def _valid_date(year: int, month: int, day: int) -> date | None:
     try:
         return date(year, month, day)
     except ValueError:
         return None
-
 
 def recurrence_dates(
     rule: RecurrenceRule,
@@ -171,7 +146,6 @@ def recurrence_dates(
                 emitted += 1
             year += 1
 
-
 class ScheduleResolver:
     def __init__(self, document: CalendarDocument):
         self.document = document
@@ -216,22 +190,11 @@ class ScheduleResolver:
                     continue
                 interval = _interval(activity, destination, occurrence)
                 if replacement:
-                    interval.start = datetime.combine(
+                    interval.start, interval.end = time_window(
                         destination,
-                        datetime.min.time().replace(
-                            hour=int(replacement.start_time.split(":")[0]),
-                            minute=int(replacement.start_time.split(":")[1]),
-                        ),
+                        replacement.start_time,
+                        replacement.end_time,
                     )
-                    interval.end = datetime.combine(
-                        destination,
-                        datetime.min.time().replace(
-                            hour=int(replacement.end_time.split(":")[0]),
-                            minute=int(replacement.end_time.split(":")[1]),
-                        ),
-                    )
-                    if interval.end <= interval.start:
-                        interval.end += timedelta(days=1)
                 intervals.append(interval)
         return sorted(intervals, key=lambda item: (item.start, item.end, item.activity_id))
 
@@ -239,16 +202,13 @@ class ScheduleResolver:
     def calculate_free_time(
         schedule: list[Interval], start: datetime, end: datetime
     ) -> list[Interval]:
-        free: list[Interval] = []
-        cursor = start
-        for interval in sorted(schedule, key=lambda item: item.start):
-            if interval.end <= cursor or interval.start >= end:
-                continue
-            if interval.start > cursor:
-                free.append(
-                    Interval(cursor, interval.start, "FREE", "Free time", cursor.date().isoformat())
-                )
-            cursor = max(cursor, interval.end)
-        if cursor < end:
-            free.append(Interval(cursor, end, "FREE", "Free time", cursor.date().isoformat()))
-        return free
+        return [
+            Interval(
+                free_start,
+                free_end,
+                "FREE",
+                "Free time",
+                free_start.date().isoformat(),
+            )
+            for free_start, free_end in subtract_interval_blocks([(start, end)], schedule)
+        ]

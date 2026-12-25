@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 import copy
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,11 +15,10 @@ from .domain import (
     calendar_document_from_dict,
     validate_calendar_document,
 )
-
+from .persistence import atomic_write_text
 
 class StorageError(ValueError):
     """A calendar document cannot be loaded, saved, or validated."""
-
 
 @dataclass
 class CalendarState:
@@ -122,19 +119,6 @@ class CalendarState:
         self.document = candidate
         return activity
 
-    #NOTE Future activity commands (see command.txt) — state methods to add:
-    #   cancel_activity(activity_id) — preserve record, mark cancelled (distinct from remove/complete)
-    #   complete_activity(activity_id) — record successful completion
-    #   move_activity(activity_id, ...) — explicitly move an activity
-    #   copy_activity(activity_id) — duplicate an activity
-    #   split_activity(activity_id, ...) — divide an activity into sessions
-    #   merge_activity(activity_id, ...) — combine compatible activities
-    #
-    # Design consideration — remove / cancel / complete must differ:
-    #   remove:   Delete an activity from the calendar.
-    #   cancel:   Preserve the activity record but mark it cancelled.
-    #   complete: Record successful completion.
-
     def add_exception(self, exception: ActivityException) -> None:
         candidate = CalendarDocument(
             activities=list(self.activities),
@@ -192,22 +176,11 @@ class CalendarState:
 
     def save(self, path: str | Path) -> None:
         destination = Path(path)
-        temporary_path: str | None = None
         try:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            fd, temporary_path = tempfile.mkstemp(
-                suffix=".tmp",
-                dir=str(destination.parent),
+            atomic_write_text(
+                destination,
+                json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n",
                 prefix="calendar_",
             )
-            os.close(fd)
-            with open(temporary_path, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n")
-            os.replace(temporary_path, destination)
         except OSError as error:
-            if temporary_path:
-                try:
-                    os.unlink(temporary_path)
-                except OSError:
-                    pass
             raise StorageError(f"Could not save calendar '{destination}': {error}") from None

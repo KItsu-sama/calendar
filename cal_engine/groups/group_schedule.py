@@ -173,11 +173,11 @@ def validate_config(config: dict[str, Any]) -> None:
                 raise ValueError(f"Activity '{aid}' needs a valid day and name.")
             _check_window(a.get("start_time", ""), a.get("end_time", ""), f"Activity {aid}")
             _valid_group_ids(a.get("group_ids", []), f"Activity {aid} group_ids")
-            if a.get("priority") is not None and a.get("priority") not in {p.value for p in Priority}:
+            if a.get("priority") is not None and str(a.get("priority")).lower() not in {p.value for p in Priority}:
                 raise ValueError(f"Invalid priority for activity {aid}.")
         for b in t.get("breaks", []):
             _check_window(b.get("start_time", ""), b.get("end_time", ""), f"Break {b.get('id', '')}")
-            if b.get("priority") is not None and b.get("priority") not in {p.value for p in Priority}:
+            if b.get("priority") is not None and str(b.get("priority")).lower() not in {p.value for p in Priority}:
                 raise ValueError("Invalid priority for break.")
 
 

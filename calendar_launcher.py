@@ -58,7 +58,7 @@ def show_menu():
         choice = input("Choose an option: ").strip()
 
         if choice == "1":
-            run_calendar("gui")
+            run_calendar("--gui")
 
         elif choice == "2":
             run_cli()
@@ -86,7 +86,8 @@ def main():
     # Support direct commands, e.g.:
     # python calendar_launcher.py gui
     if len(sys.argv) > 1:
-        return run_calendar(*sys.argv[1:])
+        args = ["--gui"] if sys.argv[1:] == ["gui"] else list(sys.argv[1:])
+        return run_calendar(*args)
 
     try:
         show_menu()

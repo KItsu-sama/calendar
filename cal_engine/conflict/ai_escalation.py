@@ -25,6 +25,7 @@ from ..core.domain import (
     FlexibleActivity,
 )
 from ..core.resolver import Interval, ScheduleResolver
+from ..core.time_utils import overlapping_pairs
 
 # ---------------------------------------------------------------------------
 # 1. Prompt construction
@@ -241,19 +242,15 @@ def build_schedule_review_prompt(
     )
 
     conflicts = []
-    for index, left in enumerate(schedule):
-        for right in schedule[index + 1:]:
-            if right.start >= left.end:
-                break
-            if left.start < right.end and left.end > right.start:
-                conflicts.append(
-                    f"- {left.start.date()} "
-                    f"{left.start:%H:%M}-{left.end:%H:%M}: "
-                    f"{left.name} [{left.activity_id}] overlaps "
-                    f"{right.name} [{right.activity_id}] "
-                    f"({max(left.start, right.start):%H:%M}-"
-                    f"{min(left.end, right.end):%H:%M})"
-                )
+    for left, right in overlapping_pairs(schedule):
+        conflicts.append(
+            f"- {left.start.date()} "
+            f"{left.start:%H:%M}-{left.end:%H:%M}: "
+            f"{left.name} [{left.activity_id}] overlaps "
+            f"{right.name} [{right.activity_id}] "
+            f"({max(left.start, right.start):%H:%M}-"
+            f"{min(left.end, right.end):%H:%M})"
+        )
 
     unplaced = [
         rule for rule in rules

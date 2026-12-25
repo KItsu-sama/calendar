@@ -23,24 +23,19 @@ from .domain import AtEvent, DueEvent, FlexibleActivity
 from .scheduler import allocate_flexible, fixed_conflicts
 from .resolver import Interval, ScheduleResolver
 
-
 @dataclass
 class _Window:
     start: date
     end: date
 
-
 def _flexible_activities(document) -> list:
     return [item for item in document.activities if isinstance(item, FlexibleActivity)]
-
 
 def _events(document) -> list:
     return [item for item in document.activities if isinstance(item, (DueEvent, AtEvent))]
 
-
 def _schedule(document: Any, start: date, end: date) -> list[Interval]:
     return ScheduleResolver(document).build_actual_schedule(start, end)
-
 
 def _occupied_minutes(schedule: list[Interval]) -> dict[str, int]:
     totals: dict[str, int] = {}
@@ -50,14 +45,12 @@ def _occupied_minutes(schedule: list[Interval]) -> dict[str, int]:
         )
     return totals
 
-
 def _daily_minutes(schedule: list[Interval]) -> dict[str, int]:
     totals: dict[str, int] = {}
     for item in schedule:
         day = item.start.date().isoformat()
         totals[day] = totals.get(day, 0) + int((item.end - item.start).total_seconds() // 60)
     return totals
-
 
 def quota_report(document: Any, start: date, end: date) -> dict[str, Any]:
     """Are minimum and maximum requirements satisfied? (Per-flexible-activity detail.)"""
@@ -97,7 +90,6 @@ def quota_report(document: Any, start: date, end: date) -> dict[str, Any]:
         "activities": details,
     }
 
-
 def workload_report(document: Any, start: date, end: date) -> dict[str, Any]:
     """How much work is allocated? (Per-activity and per-day minutes.)"""
     schedule = _schedule(document, start, end)
@@ -126,7 +118,6 @@ def workload_report(document: Any, start: date, end: date) -> dict[str, Any]:
         "by_date": by_date,
     }
 
-
 def availability_report(document: Any, start: date, end: date) -> dict[str, Any]:
     """How much free time remains? (Usable gaps per day.)"""
     schedule = _schedule(document, start, end)
@@ -150,7 +141,6 @@ def availability_report(document: Any, start: date, end: date) -> dict[str, Any]
             for day, blocks in sorted(by_date.items())
         ],
     }
-
 
 def balance_report(document: Any, start: date, end: date) -> dict[str, Any]:
     """Is the distribution reasonable? (Daily-load and per-activity spread.)"""
@@ -182,7 +172,6 @@ def balance_report(document: Any, start: date, end: date) -> dict[str, Any]:
         "balance_score": balance_score,
         "balanced": balance_score is not None and balance_score >= 0.7,
     }
-
 
 def deadlines_report(document: Any, start: date, end: date) -> dict[str, Any]:
     """What is due and when? (Event deadline status.)"""
@@ -223,7 +212,6 @@ def deadlines_report(document: Any, start: date, end: date) -> dict[str, Any]:
         "items": items,
     }
 
-
 def conflicts_report(document: Any, start: date, end: date) -> dict[str, Any]:
     """What overlaps? (Actual-schedule conflicts.)"""
     schedule = _schedule(document, start, end)
@@ -234,14 +222,12 @@ def conflicts_report(document: Any, start: date, end: date) -> dict[str, Any]:
         "conflicts": conflicts,
     }
 
-
 def feasibility_report(document: Any, start: date, end: date) -> dict[str, Any]:
     """Can all requirements be satisfied? (Aggregate feasibility.)"""
     fixed = _schedule(document, start, end)
     flexible = _flexible_activities(document)
     _, feasibility = allocate_flexible(flexible, fixed, start, end)
     return feasibility.to_dict()
-
 
 def violations_report(document: Any, start: date, end: date) -> dict[str, Any]:
     """Which hard constraints are broken? (Schedule-level violations.)"""
@@ -284,7 +270,6 @@ def violations_report(document: Any, start: date, end: date) -> dict[str, Any]:
         "warnings": sum(1 for item in violations if item["severity"] == "warning"),
         "violations": violations,
     }
-
 
 def full_report(document: Any, start: date, end: date) -> dict[str, Any]:
     """The combined picture across every analysis dimension."""

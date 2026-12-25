@@ -33,7 +33,6 @@ from .models import (
     calendar_exception_from_dict,
 )
 
-
 @dataclass
 class LegacyCalendarState:
     rules: list[ActivityRule]
@@ -67,7 +66,6 @@ class LegacyCalendarState:
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError(f"Invalid legacy calendar state: {error}") from None
 
-
 def _recurrence(rule: ActivityRule) -> RecurrenceRule:
     legacy_type = LegacyRecurrenceType(rule.recurrence.type)
     if legacy_type == LegacyRecurrenceType.NONE:
@@ -84,10 +82,8 @@ def _recurrence(rule: ActivityRule) -> RecurrenceRule:
         except_days=list(rule.recurrence.except_days),
     )
 
-
 def _policy(flexibility: Flexibility) -> SchedulingPolicy:
     return SchedulingPolicy(flexibility.value.lower())
-
 
 def _fixed_activity(rule: ActivityRule) -> FixedActivity:
     constraints = rule.time_constraints
@@ -125,7 +121,6 @@ def _fixed_activity(rule: ActivityRule) -> FixedActivity:
         scheduling_policy=_policy(rule.flexibility),
     )
 
-
 def _flexible_activity(rule: ActivityRule) -> FlexibleActivity:
     constraints = rule.time_constraints
     minimum = constraints.min_duration_minutes or 0
@@ -157,7 +152,6 @@ def _flexible_activity(rule: ActivityRule) -> FlexibleActivity:
         scheduling_policy=_policy(rule.flexibility),
     )
 
-
 def _exception(exception: CalendarException) -> ActivityException:
     action_map = {
         ExceptionAction.CANCEL: OccurrenceAction.CANCEL,
@@ -179,7 +173,6 @@ def _exception(exception: CalendarException) -> ActivityException:
         ),
         replacement_date=exception.new_date,
     )
-
 
 def migrate_legacy_document(data: object) -> CalendarDocument:
     """Convert a version-1 JSON-compatible document to the canonical model."""

@@ -9,17 +9,15 @@ rules, or exceptions directly -- it only records intent. This keeps
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .persistence import atomic_write_text
 
 class AutomationError(ValueError):
     """An automation cannot be added, enabled, disabled, or removed."""
-
 
 @dataclass
 class Automation:
@@ -27,7 +25,8 @@ class Automation:
     trigger: dict[str, Any]
     action: dict[str, Any]
     enabled: bool = True
-    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
+
 
     def to_dict(self) -> dict:
         return {
@@ -37,7 +36,6 @@ class Automation:
             "enabled": self.enabled,
             "created_at": self.created_at,
         }
-
 
 @dataclass
 class AutomationState:
@@ -119,7 +117,7 @@ class AutomationState:
                         action=dict(item.get("action", {})),
                         enabled=bool(item.get("enabled", True)),
                         created_at=item.get(
-                            "created_at", datetime.now(timezone.utc).isoformat()
+                            "created_at", datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
                         ),
                     )
                     for item in data.get("automations", [])
@@ -141,21 +139,11 @@ class AutomationState:
 
     def save(self, path: str | Path | None = None) -> None:
         destination = Path(path or self.path)
-        temporary_path: str | None = None
         try:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            fd, temporary_path = tempfile.mkstemp(
-                suffix=".tmp", dir=str(destination.parent), prefix="automations_"
+            atomic_write_text(
+                destination,
+                json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n",
+                prefix="automations_",
             )
-            os.close(fd)
-            with open(temporary_path, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n")
-            os.replace(temporary_path, destination)
-            temporary_path = None
         except OSError as error:
-            if temporary_path:
-                try:
-                    os.unlink(temporary_path)
-                except OSError:
-                    pass
             raise AutomationError(f"Could not save automations '{destination}': {error}") from None

@@ -17,39 +17,19 @@ from .domain import (
 )
 from .resolver import Interval, ScheduleResolver, day_code_for, recurrence_dates
 from .storage import CalendarState
-
+from .time_utils import overlapping_pairs, time_window
 
 class OperationError(ValueError):
     """A requested state change cannot be applied safely."""
 
-
-def _time_value(day: date, value: str) -> datetime:
-    hour, minute = map(int, value.split(":"))
-    return datetime.combine(day, datetime.min.time().replace(hour=hour, minute=minute))
-
-
 def _window_interval(window: TimeInterval, day: date) -> tuple[datetime, datetime]:
-    start = _time_value(day, window.start_time)
-    end = _window_end(start, window.start_time, window.end_time)
+    start, end = time_window(day, window.start_time, window.end_time)
     if end <= start:
         raise OperationError(f"Time range must end after it starts: {window.start_time}-{window.end_time}.")
     return start, end
 
-
-def _window_end(start: datetime, start_time: str, end_time: str) -> datetime:
-    e_h, e_m = map(int, end_time.split(":"))
-    end = start.replace(hour=e_h, minute=e_m)
-    s_h, s_m = map(int, start_time.split(":"))
-    if (e_h, e_m) <= (s_h, s_m):
-        end += timedelta(days=1)
-    return end
-
 def has_concrete_time(activity: Activity) -> bool:
     return isinstance(activity, FixedActivity)
-
-
-_has_concrete_time = has_concrete_time  # backwards-compatible alias
-
 
 def window_for(activity: FixedActivity, day: date) -> Optional[TimeInterval]:
     """The window that applies on `day`: per-weekday window first, else fixed_interval."""
@@ -57,7 +37,6 @@ def window_for(activity: FixedActivity, day: date) -> Optional[TimeInterval]:
         activity.start_time,
         activity.end_time,
     )
-
 
 def _rule_occurs(activity: FixedActivity, target: date) -> bool:
     if activity.date:
@@ -74,7 +53,6 @@ def _rule_occurs(activity: FixedActivity, target: date) -> bool:
         )
     return False
 
-
 def first_occurrence(
     rule: FixedActivity, reference_date: date, requested_date: Optional[date] = None
 ) -> date:
@@ -89,7 +67,6 @@ def first_occurrence(
             return candidate
     raise OperationError(f"Could not find an occurrence of '{rule.name}' within one year.")
 
-
 def _interval_on(state: CalendarState, activity_id: str, target: date) -> Interval:
     matches = [
         item
@@ -102,7 +79,6 @@ def _interval_on(state: CalendarState, activity_id: str, target: date) -> Interv
         )
     return matches[0]
 
-
 def _without_instance_exceptions(state: CalendarState, rule_id: str, target: date) -> None:
     target_text = target.isoformat()
     state.document.exceptions = [
@@ -114,7 +90,6 @@ def _without_instance_exceptions(state: CalendarState, rule_id: str, target: dat
         )
     ]
 
-
 def is_protected(activity: Activity) -> bool:
     """Whether the rule is immovable by automatic schedule resolution.
 
@@ -125,7 +100,6 @@ def is_protected(activity: Activity) -> bool:
     if isinstance(activity, FixedActivity):
         return activity.scheduling_policy == SchedulingPolicy.FIXED
     return False
-
 
 def _validate_rule_constraints(activity: FixedActivity, start: datetime, end: datetime) -> None:
     allowed_days = activity.availability.allowed_days
@@ -140,7 +114,6 @@ def _validate_rule_constraints(activity: FixedActivity, start: datetime, end: da
         raise OperationError(        f"New time for '{activity.id}' falls outside its allowed windows.")
     if activity.deadline and end > datetime.fromisoformat(activity.deadline):
         raise OperationError(f"New time for '{activity.id}' violates its deadline.")
-
 
 def _validate_reschedule(
     rule: FixedActivity,
@@ -162,7 +135,6 @@ def _validate_reschedule(
         # checked against allowed_days, allowed_windows, and deadline below.
     _validate_rule_constraints(rule, start, end)
 
-
 def parse_ai_datetime(value: object, field_name: str) -> datetime:
     if not isinstance(value, str):
         raise OperationError(f"'{field_name}' must be a non-null YYYY-MM-DD HH:MM value for this action.")
@@ -171,7 +143,6 @@ def parse_ai_datetime(value: object, field_name: str) -> datetime:
     except ValueError:
         raise OperationError(f"Invalid {field_name} '{value}'; expected YYYY-MM-DD HH:MM.") from None
 
-
 def _effective_window(rule: FixedActivity, on_date: date, new_time: Optional[TimeInterval]) -> TimeInterval:
     if new_time is not None:
         return new_time
@@ -179,7 +150,6 @@ def _effective_window(rule: FixedActivity, on_date: date, new_time: Optional[Tim
     if window is None:
         raise OperationError(f"'{rule.id}' has no time window for {on_date.isoformat()}.")
     return window
-
 
 def _assert_no_duplicate_move_destination(
     state: CalendarState, rule_id: str, source_date: date, dest_date: date, window: TimeInterval
@@ -199,7 +169,6 @@ def _assert_no_duplicate_move_destination(
             raise OperationError(
                 f"Moving '{rule_id}' to {dest_date.isoformat()} would duplicate an existing occurrence."
             )
-
 
 @dataclass
 class OperationResult:
@@ -221,7 +190,6 @@ class OperationResult:
             "reason": self.reason,
         }
 
-
 def proposed_change_to_dict(change: ProposedChange) -> dict:
     return {
         "activity_id": change.activity_id,
@@ -230,7 +198,6 @@ def proposed_change_to_dict(change: ProposedChange) -> dict:
         "new_end": change.new_end.strftime("%Y-%m-%d %H:%M"),
         "reasoning": change.reasoning,
     }
-
 
 def _result(
     state: CalendarState,
@@ -248,7 +215,6 @@ def _result(
         changes=list(local.changes) if local else [],
         reason=local.reason if local else None,
     )
-
 
 def _apply_one_change(state: CalendarState, change: dict, source_date: date) -> None:
     activity_id = change.get("activity_id")
@@ -300,14 +266,12 @@ def _apply_one_change(state: CalendarState, change: dict, source_date: date) -> 
         )
     )
 
-
 def apply_schedule_changes(state: CalendarState, changes, source_date: date) -> CalendarState:
     """Apply validated LLM/manual changes to one requested occurrence date."""
     updated = state.copy()
     for change in changes:
         _apply_one_change(updated, change, source_date)
     return updated
-
 
 def assert_no_overlaps(state: CalendarState, target_dates) -> None:
     """Reject a candidate state if any requested date contains overlapping intervals."""
@@ -316,20 +280,11 @@ def assert_no_overlaps(state: CalendarState, target_dates) -> None:
             ScheduleResolver(state.document).build_actual_schedule(target, target),
             key=lambda item: item.start,
         )
-        for index, left in enumerate(intervals):
-            for right in intervals[index + 1 :]:
-                if right.start >= left.end:
-                    break
-                if left.start < right.end and left.end > right.start:
-                    raise OperationError(
-                        f"Result overlaps '{left.activity_id}' and '{right.activity_id}' "
-                        f"on {target.isoformat()}."
-                    )
-
-
-def _as_change_dict(change: ProposedChange) -> dict:
-    return proposed_change_to_dict(change)
-
+        for left, right in overlapping_pairs(intervals):
+            raise OperationError(
+                f"Result overlaps '{left.activity_id}' and '{right.activity_id}' "
+                f"on {target.isoformat()}."
+            )
 
 def _insert_resolved_activity(
     state: CalendarState,
@@ -358,13 +313,14 @@ def _insert_resolved_activity(
     candidate = state.copy()
     if local.changes:
         candidate = apply_schedule_changes(
-            candidate, [_as_change_dict(change) for change in local.changes], on_date
+            candidate,
+            [proposed_change_to_dict(change) for change in local.changes],
+            on_date,
         )
     candidate.add_activity(rule)
     affected_dates = [on_date] + [change.new_start.date() for change in local.changes]
     assert_no_overlaps(candidate, affected_dates)
     return _result(candidate, local.status, action, rule.id, local)
-
 
 def add_activity(
     state: CalendarState,
@@ -379,7 +335,6 @@ def add_activity(
     else:
         effective_date = target_date or reference_date
     return _insert_resolved_activity(state, rule, effective_date, "ADD")
-
 
 def change_activity(
     state: CalendarState,
@@ -405,13 +360,10 @@ def change_activity(
         effective_date = target_date or reference_date
     return _insert_resolved_activity(base, updated_rule, effective_date, "CHANGE")
 
-
 def remove_activity(state: CalendarState, activity_id: str) -> OperationResult:
     candidate = state.copy()
     candidate.remove_activity(activity_id)
     return _result(candidate, "REMOVED", "REMOVE", activity_id)
-
-
 
 def create_exception(
     state: CalendarState,
@@ -489,7 +441,9 @@ def create_exception(
     candidate = base
     if local.changes:
         candidate = apply_schedule_changes(
-            candidate, [_as_change_dict(change) for change in local.changes], source_date
+            candidate,
+            [proposed_change_to_dict(change) for change in local.changes],
+            source_date,
         )
     candidate.add_exception(
         ActivityException(
@@ -504,7 +458,6 @@ def create_exception(
     assert_no_overlaps(candidate, [source_date, target_date])
     return _result(candidate, local.status, action.value, activity_id, local)
 
-
 def preview_activity(state: CalendarState, rule: Activity, on_date: date) -> OperationResult:
     if not isinstance(rule, FixedActivity):
         return _result(state.copy(), "UNPLACED", "PREVIEW", rule.id)
@@ -513,21 +466,16 @@ def preview_activity(state: CalendarState, rule: Activity, on_date: date) -> Ope
     local = resolve_conflict_locally(ScheduleResolver(state.document), rule, on_date)
     return _result(state.copy(), local.status, "PREVIEW", rule.id, local)
 
-
 def conflicts_in_schedule(state: CalendarState, start: date, end: date) -> list[dict]:
     intervals = sorted(ScheduleResolver(state.document).build_actual_schedule(start, end), key=lambda item: item.start)
     conflicts = []
-    for index, left in enumerate(intervals):
-        for right in intervals[index + 1 :]:
-            if right.start >= left.end:
-                break
-            if left.start < right.end and left.end > right.start:
-                conflicts.append(
-                    {
-                        "left": left.to_dict(),
-                        "right": right.to_dict(),
-                        "overlap_start": max(left.start, right.start).isoformat(),
-                        "overlap_end": min(left.end, right.end).isoformat(),
-                    }
-                )
+    for left, right in overlapping_pairs(intervals):
+        conflicts.append(
+            {
+                "left": left.to_dict(),
+                "right": right.to_dict(),
+                "overlap_start": max(left.start, right.start).isoformat(),
+                "overlap_end": min(left.end, right.end).isoformat(),
+            }
+        )
     return conflicts

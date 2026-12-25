@@ -21,16 +21,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import shutil
-import tempfile
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from .persistence import JsonlError, append_jsonl, atomic_write_bytes, read_jsonl
 from .transactions import canonical_json, utc_timestamp
-
 
 _PERSISTENCE_DIR = ".cal_txn"
 _JOURNAL_NAME = "journal.jsonl"
@@ -48,22 +46,17 @@ _VALID_STATUSES = frozenset({
     _STATUS_RECOVERED,
 })
 
-
 class PersistenceError(ValueError):
     """A coordinated persistence operation failed."""
-
 
 class ValidationError(PersistenceError):
     """Staged content failed validation before commit."""
 
-
 class TransactionError(PersistenceError):
     """The transaction journal or a transaction record is invalid."""
 
-
 class RecoveryError(PersistenceError):
     """An interrupted transaction could not be recovered."""
-
 
 @dataclass(frozen=True)
 class FileVersion:
@@ -73,7 +66,6 @@ class FileVersion:
     digest: str
     size: int
     committed_at: str
-
 
 @dataclass
 class TransactionRecord:
@@ -129,7 +121,6 @@ class TransactionRecord:
             error=data.get("error"),
             description=data.get("description"),
         )
-
 
 class CoordinatedStore:
     """Transaction boundary across multiple related files.
@@ -215,7 +206,8 @@ class CoordinatedStore:
             raise TransactionError("No active transaction to commit.")
         transaction_id = self._active_id
         txn_dir = self._txn_dir
-        assert txn_dir is not None
+        if txn_dir is None:
+            raise TransactionError("Transaction directory is not set.")
         try:
             self._validate_staged()
             # Snapshot the current content of every affected file before writing
@@ -231,7 +223,7 @@ class CoordinatedStore:
             now = utc_timestamp()
             for key, (data, _parsed, _validator) in self._staged.items():
                 fs_path = self._resolve(key)
-                self._atomic_write(fs_path, data)
+                atomic_write_bytes(fs_path, data, prefix=".tmp_", suffix=".txn")
                 versions[key] = FileVersion(
                     path=key,
                     digest=hashlib.sha256(data).hexdigest(),
@@ -280,7 +272,8 @@ class CoordinatedStore:
             raise TransactionError("No active transaction to roll back.")
         transaction_id = self._active_id
         txn_dir = self._txn_dir
-        assert txn_dir is not None
+        if txn_dir is None:
+            raise TransactionError("Transaction directory is not set.")
         try:
             self._rollback_files()
             record = TransactionRecord(
@@ -528,38 +521,23 @@ class CoordinatedStore:
             fs_path.parent.mkdir(parents=True, exist_ok=True)
             fs_path.write_bytes(data)
 
-    @staticmethod
-    def _atomic_write(fs_path: Path, data: bytes) -> None:
-        fs_path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(dir=str(fs_path.parent), prefix=".tmp_", suffix=".txn")
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(data)
-            os.replace(tmp_name, fs_path)
-        except BaseException:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
-
     def _append_journal(self, record: TransactionRecord) -> None:
-        self.journal_path.parent.mkdir(parents=True, exist_ok=True)
-        with self.journal_path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record.to_dict(), sort_keys=True) + "\n")
+        append_jsonl(self.journal_path, record.to_dict())
 
     def _read_journal(self) -> list[TransactionRecord]:
-        if not self.journal_path.exists():
-            return []
+        try:
+            lines = read_jsonl(self.journal_path)
+        except JsonlError as error:
+            if error.line_number is not None:
+                raise TransactionError(
+                    f"Invalid journal line {error.line_number}: {error}"
+                ) from None
+            raise TransactionError(f"Could not read journal: {error}") from None
         records: list[TransactionRecord] = []
-        for number, line in enumerate(
-            self.journal_path.read_text(encoding="utf-8").splitlines(), start=1
-        ):
-            if not line.strip():
-                continue
+        for number, data in lines:
             try:
-                records.append(TransactionRecord.from_dict(json.loads(line)))
-            except (json.JSONDecodeError, TransactionError, KeyError, ValueError) as error:
+                records.append(TransactionRecord.from_dict(data))
+            except (TransactionError, KeyError, TypeError, ValueError) as error:
                 raise TransactionError(f"Invalid journal line {number}: {error}") from None
         return records
 

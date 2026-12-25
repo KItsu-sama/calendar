@@ -26,6 +26,7 @@ from typing import List, Optional
 
 from ..core.domain import FixedActivity, SchedulingPolicy, TimeInterval
 from ..core.resolver import Interval, ScheduleResolver, day_code_for, next_occurrence
+from ..core.time_utils import time_window
 
 
 def find_overlapping_intervals(schedule: List[Interval], start: datetime, end: datetime) -> List[Interval]:
@@ -56,13 +57,7 @@ def _fixed_window_on(rule: FixedActivity, on_date: date):
     window = rule.day_time_windows.get(day_code_for(on_date))
     if window is None:
         window = TimeInterval(rule.start_time, rule.end_time)
-    s_h, s_m = map(int, window.start_time.split(":"))
-    e_h, e_m = map(int, window.end_time.split(":"))
-    start = datetime.combine(on_date, datetime.min.time().replace(hour=s_h, minute=s_m))
-    end = datetime.combine(on_date, datetime.min.time().replace(hour=e_h, minute=e_m))
-    if (e_h, e_m) <= (s_h, s_m):
-        end += timedelta(days=1)
-    return start, end
+    return time_window(on_date, window.start_time, window.end_time)
 
 
 def _first_fitting_slot(free_slots: List[Interval], duration: timedelta) -> Optional[Interval]:
@@ -169,8 +164,6 @@ def resolve_conflict_locally(
     on_date: date,
 ) -> LocalSolveResult:
     new_start, new_end = _fixed_window_on(new_rule, on_date)
-    if new_start is None:
-        raise ValueError("resolve_conflict_locally requires a new_rule with a concrete fixed_interval.")
 
     day_schedule = resolver.build_actual_schedule(on_date, on_date)
     activities = {
