@@ -4,37 +4,24 @@
     "type": "split",
     "children": [
       {
-        "id": "2da7381f28bbf3e0",
+        "id": "e5787b5c728da7ec",
         "type": "tabs",
         "children": [
           {
-            "id": "150863d9ebb461a3",
+            "id": "34b95a4cc36e22f8",
             "type": "leaf",
             "state": {
-              "type": "markdown",
+              "type": "canvas",
               "state": {
-                "file": "Welcome.md",
-                "mode": "source",
-                "source": false
+                "file": "Workflow.canvas",
+                "viewState": {
+                  "x": 810.8022153814611,
+                  "y": 2522.7202356729103,
+                  "zoom": -0.350760405091518
+                }
               },
-              "icon": "lucide-file",
-              "title": "Welcome"
-            }
-          }
-        ]
-      },
-      {
-        "id": "d7ed3d0f5c036951",
-        "type": "tabs",
-        "children": [
-          {
-            "id": "ad6acbdcccb4a286",
-            "type": "leaf",
-            "state": {
-              "type": "graph",
-              "state": {},
-              "icon": "lucide-git-fork",
-              "title": "Graph view"
+              "icon": "lucide-layout-dashboard",
+              "title": "Workflow"
             }
           }
         ]
@@ -99,7 +86,7 @@
       }
     ],
     "direction": "horizontal",
-    "width": 300
+    "width": 200
   },
   "right": {
     "id": "0e9a4242c71b2443",
@@ -204,8 +191,13 @@
       "bases:Create new base": false
     }
   },
-  "active": "150863d9ebb461a3",
+  "active": "34b95a4cc36e22f8",
   "lastOpenFiles": [
+    "Untitled 3.md",
+    "Untitled 2.md",
+    "Untitled 1.md",
+    "Workflow.canvas",
+    "Untitled.md",
     "Welcome.md"
   ]
 }
